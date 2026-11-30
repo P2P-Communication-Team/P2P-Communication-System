@@ -9,6 +9,7 @@
 //   bytes 6..7   : crc16  (CRC-16/CCITT-FALSE over the whole datagram with these 2 bytes = 0)
 //   bytes 8..11  : seq_num
 //   bytes 12..15 : ack_num   (only meaningful in DATA_ACK; "highest consecutively received seq")
+//   then payload_len bytes of payload, then (only if the AUTH flag is set) an 8-byte HMAC tag.
 //
 // Rules for everybody:
 //   * NEVER memcpy a C++ struct to/from the network (padding, endianness and bit-field layout
@@ -16,18 +17,21 @@
 //   * ALWAYS check the return value of decodePacket() before touching the packet.
 #pragma once
 
+#include "auth.hpp"
 #include "crc16.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <chrono>
 #include <cstring>
+#include <random>
 #include <string>
 #include <vector>
 
 namespace p2p {
 
 // ============================================================================ constants
-constexpr uint8_t  PROTOCOL_VERSION = 1;                 // 2-bit field, legal values 0..3
+constexpr uint8_t  PROTOCOL_VERSION = 2;                 // 2-bit field, legal values 0..3 (v2: session-derived initial seq, AUTH tag)
 constexpr unsigned VERSION_BITS = 2;
 constexpr unsigned FLAG_BITS = 6;
 constexpr uint8_t  FLAG_MASK = 0x3F;                     // low 6 bits of byte 0
@@ -37,7 +41,8 @@ constexpr size_t HEADER_SIZE = 16;
 constexpr size_t MAX_CHUNK_DATA_SIZE = 1400;             // file bytes inside one CHUNK_DATA
 constexpr size_t CHUNK_META_SIZE = 8;                    // file_id (4) + chunk_index (4)
 constexpr size_t MAX_PAYLOAD_SIZE = CHUNK_META_SIZE + MAX_CHUNK_DATA_SIZE;   // 1408
-constexpr size_t MAX_DATAGRAM_SIZE = HEADER_SIZE + MAX_PAYLOAD_SIZE;         // 1424
+constexpr size_t AUTH_TAG_SIZE = HMAC_TAG_SIZE;                                // 8, only when the AUTH flag is set
+constexpr size_t MAX_DATAGRAM_SIZE = HEADER_SIZE + MAX_PAYLOAD_SIZE + AUTH_TAG_SIZE;   // 1432
 constexpr size_t DEFAULT_CHUNK_SIZE = 1024;              // recommended file chunk (safe on any MTU >= 1280)
 constexpr size_t SACK_PAYLOAD_SIZE = 4;
 constexpr size_t MEMBER_INFO_SIZE = 9;                   // peer_id 2 + port 2 + status 1 + incarnation 4
@@ -58,8 +63,8 @@ constexpr uint8_t F_RELIABLE = 0x20;   // seq_num valid, receiver must ACK, goes
 constexpr uint8_t F_RETX     = 0x10;   // this datagram is a retransmission (set by the engine only)
 constexpr uint8_t F_FIN      = 0x08;   // last packet of a message/stream (free for application use)
 constexpr uint8_t F_PRIV     = 0x04;   // private one-to-one chat message
-constexpr uint8_t F_ENC      = 0x02;   // payload encrypted (bonus feature)
-constexpr uint8_t F_RSV      = 0x01;   // reserved: MUST be 0; a packet with it set is rejected
+constexpr uint8_t F_ENC      = 0x02;   // RESERVED, NOT IMPLEMENTED: no encryption exists; packets with it set are rejected
+constexpr uint8_t F_AUTH     = 0x01;   // an 8-byte HMAC-SHA256 tag follows the payload (set by the engine only)
 
 // ============================================================================ streams
 constexpr uint16_t STREAM_CONTROL = 0;      // unreliable control traffic only (never a reliable stream)
@@ -195,6 +200,7 @@ struct Header {
 struct Packet {
     Header header;
     std::vector<uint8_t> payload;
+    bool has_auth_tag = false;      // AUTH flag was set: an 8-byte tag followed the payload (verify with verifyPacketTag)
     bool isReliable() const { return (header.flags & F_RELIABLE) != 0; }
 };
 
@@ -204,12 +210,14 @@ enum class DecodeStatus {
     TOO_SHORT,             // shorter than the 16-byte header
     UNSUPPORTED_VERSION,
     PAYLOAD_TOO_LARGE,     // payload_len > MAX_PAYLOAD_SIZE
-    LENGTH_MISMATCH,       // datagram size != 16 + payload_len (missing OR extra trailing bytes)
+    LENGTH_MISMATCH,       // datagram size != 16 + payload_len (+ 8 if AUTH): missing OR extra bytes
     CRC_MISMATCH,
     UNKNOWN_MSG_TYPE,
     INVALID_FLAGS,
     INVALID_STREAM,
-    INVALID_PAYLOAD_SIZE
+    INVALID_PAYLOAD_SIZE,
+    AUTH_REQUIRED,         // (engine only) authentication is enabled but the packet carries no tag
+    AUTH_FAILED            // (engine only) tag missing key / does not match: forged, modified or wrong group key
 };
 
 inline const char* decodeStatusName(DecodeStatus s) {
@@ -225,18 +233,21 @@ inline const char* decodeStatusName(DecodeStatus s) {
         case DecodeStatus::INVALID_FLAGS: return "INVALID_FLAGS";
         case DecodeStatus::INVALID_STREAM: return "INVALID_STREAM";
         case DecodeStatus::INVALID_PAYLOAD_SIZE: return "INVALID_PAYLOAD_SIZE";
+        case DecodeStatus::AUTH_REQUIRED: return "AUTH_REQUIRED";
+        case DecodeStatus::AUTH_FAILED: return "AUTH_FAILED";
     }
     return "?";
 }
 
-// Serialise header + payload into `out` (CRC filled in). Returns false (out untouched) if the
-// payload is too large, `payload` is null while payload_length > 0, or flags use more than 6 bits.
+// Serialise header + payload into `out` (CRC filled in), WITHOUT an authentication tag.
+// Returns false (out untouched) if the payload is too large, `payload` is null while payload_length > 0,
+// flags use more than 6 bits, or the AUTH flag is set (use encodeAuthenticatedPacket for that).
 // NOTE: it deliberately does NOT validate message semantics, so tests can build odd packets.
 inline bool encodePacket(uint8_t msg_type, uint8_t flags, uint16_t stream_id, uint32_t seq, uint32_t ack,
                          const uint8_t* payload, size_t payload_length, std::vector<uint8_t>& out) {
     if (payload_length > MAX_PAYLOAD_SIZE) return false;
     if (payload == nullptr && payload_length > 0) return false;
-    if ((flags & ~FLAG_MASK) != 0) return false;
+    if ((flags & ~FLAG_MASK) != 0 || (flags & F_AUTH) != 0) return false;
 
     ByteWriter w;
     w.buffer.reserve(HEADER_SIZE + payload_length);
@@ -261,9 +272,53 @@ inline bool encodePacket(uint8_t msg_type, uint8_t flags, uint16_t stream_id, ui
     return encodePacket(msg_type, flags, stream_id, seq, ack, payload.data(), payload.size(), out);
 }
 
+// Same as encodePacket but sets the AUTH flag and appends tag = HMAC-SHA256(key, header+payload)[0..7],
+// where the HMAC input has the 2 CRC bytes set to zero. The CRC is then computed over the WHOLE datagram
+// (including the tag), so a receiver can cheaply reject accidental corruption before doing the HMAC.
+inline bool encodeAuthenticatedPacket(uint8_t msg_type, uint8_t flags, uint16_t stream_id, uint32_t seq, uint32_t ack,
+                                      const uint8_t* payload, size_t payload_length,
+                                      const std::vector<uint8_t>& key, std::vector<uint8_t>& out) {
+    if (key.empty()) return false;
+    if (payload_length > MAX_PAYLOAD_SIZE) return false;
+    if (payload == nullptr && payload_length > 0) return false;
+    if ((flags & ~FLAG_MASK) != 0 || (flags & F_AUTH) != 0) return false;
+
+    ByteWriter w;
+    w.buffer.reserve(HEADER_SIZE + payload_length + AUTH_TAG_SIZE);
+    w.u8(static_cast<uint8_t>(((PROTOCOL_VERSION & 0x03) << VERSION_SHIFT) | ((flags | F_AUTH) & FLAG_MASK)));
+    w.u8(msg_type);
+    w.u16(stream_id);
+    w.u16(static_cast<uint16_t>(payload_length));
+    w.u16(0);
+    w.u32(seq);
+    w.u32(ack);
+    w.bytes(payload, payload_length);
+
+    Sha256Digest mac = hmacSha256(key, w.buffer.data(), w.buffer.size());     // CRC bytes are still zero here
+    w.bytes(mac.data(), AUTH_TAG_SIZE);
+
+    uint16_t crc = crc16::computeForDatagram(w.buffer.data(), w.buffer.size());
+    w.buffer[crc16::PACKET_CRC_OFFSET] = static_cast<uint8_t>(crc >> 8);
+    w.buffer[crc16::PACKET_CRC_OFFSET + 1] = static_cast<uint8_t>(crc & 0xFF);
+    out = std::move(w.buffer);
+    return true;
+}
+
+// Check the tag of a raw datagram that decodePacket() already accepted (AUTH flag set). Constant-time compare.
+inline bool verifyPacketTag(const std::vector<uint8_t>& key, const uint8_t* data, size_t length) {
+    if (key.empty() || data == nullptr || length < HEADER_SIZE + AUTH_TAG_SIZE) return false;
+    if ((data[0] & F_AUTH) == 0) return false;
+    std::vector<uint8_t> signed_part(data, data + length - AUTH_TAG_SIZE);
+    signed_part[crc16::PACKET_CRC_OFFSET] = 0;                      // the tag was computed with the CRC field = 0
+    signed_part[crc16::PACKET_CRC_OFFSET + 1] = 0;
+    Sha256Digest mac = hmacSha256(key, signed_part.data(), signed_part.size());
+    return constantTimeEqual(mac.data(), data + length - AUTH_TAG_SIZE, AUTH_TAG_SIZE);
+}
+
 // Check order (cheap -> expensive, structural -> semantic):
 //  empty -> header size -> version -> payload_len limit -> exact datagram size -> CRC ->
 //  msg_type -> flags -> stream id -> payload size for this type.
+// This function does NOT verify the authentication tag (it has no key): the engine does that next.
 // The output packet is only written when the result is OK.
 inline DecodeStatus decodePacket(const uint8_t* data, size_t length, Packet& out) {
     if (data == nullptr || length == 0) return DecodeStatus::EMPTY_INPUT;
@@ -283,9 +338,11 @@ inline DecodeStatus decodePacket(const uint8_t* data, size_t length, Packet& out
 
     if (h.version != PROTOCOL_VERSION) return DecodeStatus::UNSUPPORTED_VERSION;
     if (h.payload_length > MAX_PAYLOAD_SIZE) return DecodeStatus::PAYLOAD_TOO_LARGE;
-    // UDP keeps datagram boundaries, so the size must match EXACTLY. Extra trailing bytes are not
-    // covered by the CRC, so accepting them would let unprotected garbage through.
-    if (length != HEADER_SIZE + static_cast<size_t>(h.payload_length)) return DecodeStatus::LENGTH_MISMATCH;
+    // UDP keeps datagram boundaries, so the size must match EXACTLY (header + payload [+ tag]). Extra
+    // trailing bytes are not covered by the CRC, so accepting them would let unprotected garbage through.
+    const bool has_tag = (h.flags & F_AUTH) != 0;
+    const size_t expected_length = HEADER_SIZE + static_cast<size_t>(h.payload_length) + (has_tag ? AUTH_TAG_SIZE : 0);
+    if (length != expected_length) return DecodeStatus::LENGTH_MISMATCH;
     if (!crc16::verifyDatagram(data, length, h.crc)) return DecodeStatus::CRC_MISMATCH;
 
     if (!isValidMsgType(h.msg_type)) return DecodeStatus::UNKNOWN_MSG_TYPE;
@@ -293,7 +350,7 @@ inline DecodeStatus decodePacket(const uint8_t* data, size_t length, Packet& out
     const bool reliable = (h.flags & F_RELIABLE) != 0;
     const bool retransmission = (h.flags & F_RETX) != 0;
     const DeliveryMode mode = deliveryModeOf(h.msg_type);
-    if ((h.flags & F_RSV) != 0) return DecodeStatus::INVALID_FLAGS;
+    if ((h.flags & F_ENC) != 0) return DecodeStatus::INVALID_FLAGS;       // encryption is not implemented
     if (retransmission && !reliable) return DecodeStatus::INVALID_FLAGS;
     if (mode == DeliveryMode::UNRELIABLE_ONLY && reliable) return DecodeStatus::INVALID_FLAGS;
     if (mode == DeliveryMode::RELIABLE_ONLY && !reliable) return DecodeStatus::INVALID_FLAGS;
@@ -304,12 +361,57 @@ inline DecodeStatus decodePacket(const uint8_t* data, size_t length, Packet& out
     if (!isPayloadSizeValid(h.msg_type, h.payload_length)) return DecodeStatus::INVALID_PAYLOAD_SIZE;
 
     out.header = h;
-    out.payload.assign(data + HEADER_SIZE, data + length);
+    out.payload.assign(data + HEADER_SIZE, data + HEADER_SIZE + h.payload_length);
+    out.has_auth_tag = has_tag;
     return DecodeStatus::OK;
 }
 
 inline DecodeStatus decodePacket(const std::vector<uint8_t>& datagram, Packet& out) {
     return decodePacket(datagram.data(), datagram.size(), out);
+}
+
+// ============================================================================ sessions and keys
+// A random number chosen ONCE per process start. It is announced in MemberInfo (JOIN / JOIN_ACK) and
+// binds all reliable traffic to the current "session" of both peers (see protocol_spec.md section 5.4).
+inline uint32_t generateIncarnation() {
+    std::random_device rd;
+    uint32_t value = rd() ^ static_cast<uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    return value == 0 ? 1u : value;       // 0 means "unknown / not supplied"
+}
+
+// Initial sequence number of the stream `stream_id` in the direction sender -> receiver.
+// Both sides compute the SAME value from the two incarnations, so no extra handshake is needed, and a
+// packet from an older session (different incarnation) lands at an unrelated place of the 2^32 sequence
+// space: it is outside the receive window with probability 1 - 2^-26. (SplitMix64 finaliser.)
+inline uint32_t deriveInitialSequence(uint32_t sender_incarnation, uint32_t receiver_incarnation, uint16_t stream_id) {
+    uint64_t x = (static_cast<uint64_t>(sender_incarnation) << 32) | receiver_incarnation;
+    x ^= static_cast<uint64_t>(stream_id) * 0x9E3779B97F4A7C15ull;
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    x ^= x >> 31;
+    return static_cast<uint32_t>(x >> 32);
+}
+
+// Key for reliable data and ACKs sender -> receiver:  HMAC(group_key, "p2p-auth-v1-session" || inc_s || inc_r).
+// Different for every session pair and direction, so authentic packets of an old session never verify.
+inline std::vector<uint8_t> deriveSessionKey(const std::vector<uint8_t>& group_key, uint32_t sender_incarnation,
+                                             uint32_t receiver_incarnation) {
+    static const char label[] = "p2p-auth-v1-session";
+    ByteWriter w;
+    w.bytes(reinterpret_cast<const uint8_t*>(label), sizeof(label) - 1);
+    w.u32(sender_incarnation);
+    w.u32(receiver_incarnation);
+    Sha256Digest k = hmacSha256(group_key, w.buffer.data(), w.buffer.size());
+    return std::vector<uint8_t>(k.begin(), k.end());
+}
+
+// Key for unreliable control traffic (DISCOVER, JOIN, JOIN_ACK, LEAVE, HEARTBEAT, unreliable PEER_LIST):
+// the receiver may not know the sender yet, so no incarnation can be used.
+inline std::vector<uint8_t> deriveControlKey(const std::vector<uint8_t>& group_key) {
+    static const char label[] = "p2p-auth-v1-control";
+    Sha256Digest k = hmacSha256(group_key, reinterpret_cast<const uint8_t*>(label), sizeof(label) - 1);
+    return std::vector<uint8_t>(k.begin(), k.end());
 }
 
 // ============================================================================ message payloads
