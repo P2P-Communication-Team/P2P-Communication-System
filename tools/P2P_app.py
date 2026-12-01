@@ -15,7 +15,7 @@ load_dotenv()
 
 FALLBACK_JIRA_URL = "https://malikshazilms04.atlassian.net"   # <-- Your Jira site URL
 FALLBACK_JIRA_EMAIL = "malikshazilms04@gmail.com"               # <-- Your Atlassian account email
-FALLBACK_JIRA_API_TOKEN = "ATATT3xFfGF0lDKn_WELgtVRWpNRusja9MlgELg93-rXDb7rLmTXSSEJTaCYgG5mdJSAL4TxYuvZCrASQUq7jI0dc_-YCUPf6abIa2Cq5Siv_ajcw5tYi2_RQfBIFA36thKg2f17Jd44-Si9TB0at0sY5kkF4_IyAZOdN-ZQfP7NUfgRs36MW-g=F096F15B" # <-- Your 1-year API token
+FALLBACK_JIRA_API_TOKEN = "PASTE_YOUR_1_YEAR_API_TOKEN_HERE" # <-- Your 1-year API token
 
 JIRA_URL = (os.getenv("JIRA_URL") or os.getenv("JIRA_BASE_URL") or FALLBACK_JIRA_URL).rstrip("/")
 JIRA_EMAIL = os.getenv("JIRA_EMAIL") or FALLBACK_JIRA_EMAIL
@@ -101,7 +101,7 @@ def match_assignee(assignee_hint: str, team_map: dict[str, str]) -> str | None:
 
 
 def resolve_epics() -> dict[str, str]:
-    jql = f'project = {PROJECT_KEY} AND issuetype = Epic ORDER BY key ASC'
+    jql = f"project = {PROJECT_KEY} AND issuetype = Epic ORDER BY key ASC"
     res = api_get("/rest/api/3/search/jql", {"jql": jql, "fields": "summary", "maxResults": 50})
     epics: dict[str, str] = {}
     for issue in res.get("issues", []):
@@ -109,20 +109,9 @@ def resolve_epics() -> dict[str, str]:
         summary = issue["fields"]["summary"].lower()
         epics[key.lower()] = key
         for tag in ("e1", "e2", "e3", "e4", "e5", "e6"):
-            if tag in summary:
+            if summary.startswith(f"{tag}.") or summary.startswith(f"{tag}:") or summary.startswith(f"{tag} "):
                 epics[tag] = key
-        if "protocol" in summary or "reliability" in summary or "udp" in summary:
-            epics.setdefault("E1", key)
-        if "discovery" in summary or "membership" in summary:
-            epics.setdefault("E2", key)
-        if "group" in summary or "chat" in summary or "communication" in summary:
-            epics.setdefault("E3", key)
-        if "file" in summary or "storage" in summary:
-            epics.setdefault("E4", key)
-        if "test" in summary or "qa" in summary or "integration" in summary:
-            epics.setdefault("E5", key)
-        if "doc" in summary or "release" in summary:
-            epics.setdefault("E6", key)
+                epics[tag.upper()] = key
     return epics
 
 
