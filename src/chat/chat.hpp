@@ -1,6 +1,6 @@
 #pragma once
 /**
- * chat.hpp - Group chat module 
+ * chat.hpp - Group chat module (Member 3: Umer Shahzad)
  *
  * What this module does (SRS FR-11, FR-12, FR-13, FR-24, FR-25):
  *   - Group message  = one reliable unicast per active peer on STREAM_CHAT (no relaying, protocol_spec.md section 4).
@@ -9,6 +9,9 @@
  *     every message on it, in order, under a send mutex, so the guarantee covers whole messages.
  *   - Long messages: split into <= 1200-byte UTF-8 pieces; the LAST piece carries F_FIN, the receiver reassembles.
  *   - Private messages: flag F_PRIV, one receiver.
+ *   - Encryption (optional but ON by default in the application): setCipher() makes every message
+ *     encrypt-then-MAC with a key from a shared passphrase (include/chat_crypto.hpp). Wrong key, modified, replayed
+ *     or unencrypted messages are rejected and never displayed.
  *   - Safety: incoming text is sanitised (invalid UTF-8, control characters, terminal escapes, bidi overrides).
  *   - Self-test (/selftest N): numbered messages that every receiver checks for order, loss and duplicates.
  *   - Failure reporting: DELIVERY_FAILED, unknown/unreachable peers, slow peers (back-pressure), partial messages.
@@ -17,6 +20,7 @@
  * Locks: send_mutex_ (outgoing, serialises messages), mu_ (state). The print callback is NEVER called with a lock held.
  * The module never touches a socket: it only calls ReliabilityEngine::sendReliable (see INTEGRATION_GUIDE.md).
  */
+#include "chat_crypto.hpp"
 #include "peer_view.hpp"
 #include "protocol.hpp"
 #include "reliability_engine.hpp"
@@ -25,9 +29,11 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace p2p::chat {
@@ -76,6 +82,7 @@ struct Stats {
     uint64_t send_failures = 0, delivery_failures = 0, slow_peer_refusals = 0;
     uint64_t incomplete_flushed = 0, oversize_dropped = 0, sanitized_messages = 0;
     uint64_t selftest_runs_started = 0, selftest_runs_completed = 0, selftest_violations = 0;
+    uint64_t encrypted_sent = 0, decrypt_failures = 0, plaintext_rejected = 0, encrypted_without_key = 0, replays_dropped = 0;
 };
 
 class ChatManager {
@@ -85,6 +92,11 @@ public:
 
     ChatManager(ReliabilityEngine& engine, PeerListFn peers, LocalIdFn local_id, PrintFn print,
                 Config config = Config(), NowFn now = [] { return Clock::now(); });
+
+    // ---------------------------------------------------------------- encryption (call BEFORE the node starts)
+    void setCipher(std::shared_ptr<const crypto::ChatCipher> cipher);
+    bool encryptionEnabled() const;
+    std::string keyCheckCode() const;                                   // "" when encryption is off
 
     // ---------------------------------------------------------------- UI side
     SendReport sendToAll(const std::string& text);                      // /chat <text>
@@ -104,10 +116,15 @@ public:
 private:
     struct Partial { std::string bytes; uint64_t first_ms = 0, last_ms = 0; size_t pieces = 0; };
     struct SelfTestState { uint32_t run = 0, last = 0; uint64_t received = 0, violations = 0, duplicates = 0; };
+    struct ReplayCache { std::deque<std::string> order; std::unordered_set<std::string> seen; };   // last 512 nonces per sender
 
     SendReport send(const std::string& text, const uint16_t* only_peer, bool record_history);
     void completeMessage(const PeerIdentity& from, const std::string& label, uint16_t from_id, const std::string& raw,
-                         bool is_private, std::vector<std::string>& out);   // mu_ held
+                         bool is_private, uint64_t now, std::vector<std::string>& out);   // mu_ held
+    bool shouldNotify(const PeerIdentity& peer, uint64_t now);               // mu_ held: at most one warning per peer per 2 s
+    bool rememberNonce(const PeerIdentity& peer, const std::string& nonce);   // mu_ held: false = replay
+    static std::string previewPartial(const std::string& bytes);
+    std::shared_ptr<const crypto::ChatCipher> cipher() const;
     std::string labelFor(const PeerIdentity& endpoint, uint16_t* id_out) const;
     void addHistory(HistoryEntry entry);                                    // mu_ held
     uint64_t nowMs() const;
@@ -124,6 +141,9 @@ private:
     mutable std::mutex mu_;                 // protects everything below
     std::unordered_map<PeerIdentity, Partial, PeerIdentityHash> partial_;
     std::unordered_map<PeerIdentity, SelfTestState, PeerIdentityHash> selftest_;
+    std::unordered_map<PeerIdentity, ReplayCache, PeerIdentityHash> replay_;
+    std::unordered_map<PeerIdentity, uint64_t, PeerIdentityHash> last_notice_;
+    std::shared_ptr<const crypto::ChatCipher> cipher_;
     std::deque<HistoryEntry> history_;
     Stats stats_;
 };
