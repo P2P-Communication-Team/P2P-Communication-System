@@ -1,13 +1,11 @@
 #include "chunk_location_map.hpp"
 
 namespace p2p::storage {
-
 bool ChunkLocationMap::ChunkKey::operator==(const ChunkKey& other) const {
     return chunk_index == other.chunk_index && file_id == other.file_id;
 }
 
 std::size_t ChunkLocationMap::ChunkKeyHasher::operator()(const ChunkKey& key) const noexcept {
-    // TODO: Combine hash of key.file_id bytes and key.chunk_index
     return 0;
 }
 
