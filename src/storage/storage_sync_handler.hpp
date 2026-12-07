@@ -12,7 +12,14 @@ using RdtSendFn = std::function<void(PeerID target_peer, uint8_t msg_type, const
 
 class StorageSyncHandler {
 public:
+    static constexpr uint8_t kFileAnnounceMsgType = 0x30;
+    static constexpr uint8_t kBitfieldMsgType = 0x31;
+
     StorageSyncHandler(PeerID local_peer_id, FileCatalog& catalog, RdtSendFn rdt_send);
+    ~StorageSyncHandler() = default;
+
+    StorageSyncHandler(const StorageSyncHandler&) = delete;
+    StorageSyncHandler& operator=(const StorageSyncHandler&) = delete;
 
     // Hook registered with Noman's Peer Discovery JOIN / PEER_LIST event
     void on_peer_joined(PeerID new_peer_id);
