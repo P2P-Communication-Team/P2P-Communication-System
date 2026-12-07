@@ -64,10 +64,16 @@ std::vector<PeerCandidate> ReplicaPlacer::select_targets(
     };
 
     std::sort(remote_candidates.begin(), remote_candidates.end(), cmp);
+    std::sort(fallback_self.begin(), fallback_self.end(), cmp);
 
     std::vector<PeerCandidate> selected;
     for (const auto& sc : remote_candidates) {
         if (selected.size() >= replication_factor) break;
+            const auto already_selected = std::find_if(
+            selected.begin(), selected.end(), [&](const PeerCandidate& peer) {
+                return peer.peer_id == sc.peer.peer_id;
+            });
+        if (already_selected != selected.end()) continue;
         selected.push_back(sc.peer);
     }
 
