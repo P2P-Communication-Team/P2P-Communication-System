@@ -396,9 +396,45 @@ void test_rapid_five_node_churn() {
 
 } // namespace
 
+void test_no_duplicate_bitfield_broadcasts() {
+    std::filesystem::path tmp_dir = std::filesystem::temp_directory_path() / "p2p88_dedup";
+    std::filesystem::remove_all(tmp_dir);
+    std::filesystem::create_directories(tmp_dir);
+
+    FileCatalog cat(101, tmp_dir);
+    ChunkStore store(101, 16ULL * 1024 * 1024);
+    size_t bitfield_packets = 0;
+
+    StorageSyncHandler handler(
+        101, cat,
+        [&bitfield_packets](PeerID, uint8_t msg_type, const std::vector<uint8_t>&) {
+            if (msg_type == StorageSyncHandler::kBitfieldMsgType) ++bitfield_packets;
+        },
+        &store);
+
+    FileMetadata meta{};
+    meta.file_id.fill(0x55);
+    meta.filename = "dedup.bin";
+    meta.chunk_size = 4096;
+    meta.total_chunks = 2;
+    meta.file_size = 8192;
+    cat.upsert_remote_file(meta, 101);
+    cat.update_peer_bitfield(meta.file_id, 101, std::vector<uint8_t>{0xC0});
+
+    // Repeated JOIN triggers for the same peer & unchanged bitfield must send BITFIELD once
+    handler.on_peer_joined(202);
+    handler.on_peer_joined(202);
+    handler.on_peer_joined(202);
+    assert(bitfield_packets == 1);
+
+    std::filesystem::remove_all(tmp_dir);
+    std::cout << "[PASS] [P2P-88] Eliminated duplicate BITFIELD broadcasts on repeated JOIN events\n";
+}
+
 int main() {
     test_join_sync_and_graceful_leave_handoff();
     test_rapid_five_node_churn();
+    test_no_duplicate_bitfield_broadcasts();
     std::cout << "All P2P-85 join/leave replication tests passed.\n";
     return 0;
 }

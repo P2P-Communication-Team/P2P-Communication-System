@@ -58,11 +58,15 @@ void StorageSyncHandler::on_peer_joined(PeerID new_peer_id, const std::vector<Pe
     known_peers_.insert(new_peer_id);
 
     for (const FileMetadata& meta : catalog_.get_all_files()) {
-        rdt_send_(new_peer_id, kFileAnnounceMsgType, serialize_file_announce(meta));
-
         const auto local_bitfield = catalog_.build_local_bitfield(meta.file_id);
-        if (!local_bitfield.empty()) {
-            rdt_send_(new_peer_id, kBitfieldMsgType, serialize_bitfield(meta.file_id, local_bitfield));
+        const auto cache_key = std::make_pair(new_peer_id, meta.file_id);
+        auto sent_it = last_sent_bitfields_.find(cache_key);
+        if (sent_it == last_sent_bitfields_.end() || sent_it->second != local_bitfield) {
+            rdt_send_(new_peer_id, kFileAnnounceMsgType, serialize_file_announce(meta));
+            if (!local_bitfield.empty()) {
+                rdt_send_(new_peer_id, kBitfieldMsgType, serialize_bitfield(meta.file_id, local_bitfield));
+            }
+            last_sent_bitfields_[cache_key] = local_bitfield;
         }
 
         if (!chunk_store_ || active_peers.empty()) continue;

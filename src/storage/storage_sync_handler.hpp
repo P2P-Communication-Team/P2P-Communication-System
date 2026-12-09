@@ -5,8 +5,10 @@
 #include "replica_placer.hpp"
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace p2p::storage {
@@ -79,6 +81,7 @@ private:
     RdtSendFn rdt_send_;
     ChunkStore* chunk_store_;
     std::set<PeerID> known_peers_;
+    std::map<std::pair<PeerID, Sha256Hash>, std::vector<uint8_t>> last_sent_bitfields_;
 };
 
 } // namespace p2p::storage
