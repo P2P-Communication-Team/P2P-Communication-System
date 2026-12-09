@@ -136,10 +136,28 @@ void MembershipManager::start(const std::string& bootstrap_ip, uint16_t bootstra
 void MembershipManager::stop() {
     if (!running_.exchange(false)) return;
 
-    MemberInfo info{local_peer_id_.load(), listen_port_, JOIN_STATUS_OK, local_incarnation_};
-    auto payload = encode(info);
     auto active  = get_active_peers();
     uint16_t my_id = local_peer_id_.load();
+
+    std::vector<ActivePeer> remaining;
+    remaining.reserve(active.size());
+    for (const auto& p : active) {
+        if (p.peer_id != my_id && p.status != PeerStatus::DEAD) {
+            remaining.push_back(p);
+        }
+    }
+
+    std::vector<PeerLeavingCb> l_cbs;
+    {
+        std::lock_guard<std::mutex> lock(cb_mutex_);
+        l_cbs = leaving_cbs_;
+    }
+    for (const auto& cb : l_cbs) {
+        cb(my_id, remaining);
+    }
+
+    MemberInfo info{my_id, listen_port_, JOIN_STATUS_OK, local_incarnation_};
+    auto payload = encode(info);
 
     for (const auto& p : active) {
         if (p.peer_id != my_id) {
@@ -156,9 +174,19 @@ void MembershipManager::on_peer_failed(PeerFailedCb cb) {
     failed_cbs_.push_back(std::move(cb));
 }
 
+void MembershipManager::on_peer_left(PeerFailedCb cb) {
+    std::lock_guard<std::mutex> lock(cb_mutex_);
+    failed_cbs_.push_back(std::move(cb));
+}
+
 void MembershipManager::on_peer_joined(PeerJoinedCb cb) {
     std::lock_guard<std::mutex> lock(cb_mutex_);
     join_cbs_.push_back(std::move(cb));
+}
+
+void MembershipManager::on_peer_leaving(PeerLeavingCb cb) {
+    std::lock_guard<std::mutex> lock(cb_mutex_);
+    leaving_cbs_.push_back(std::move(cb));
 }
 
 void MembershipManager::on_peer_restarted(SessionResetCb cb) {
