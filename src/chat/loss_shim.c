@@ -10,7 +10,6 @@
  *   LD_PRELOAD=./build/libloss.so P2P_LOSS=0.15 ./build/p2p_node 9001
  *   kill -USR1 <pid>      # loss on
  * On exit the library prints how many datagrams it dropped to stderr.
- *
  * P2P_WIRE_DUMP=<file>   "eavesdropper": append every datagram that really leaves the process to <file>
  *                        (4-byte big-endian length + bytes). tools/verify_demo.py searches it to prove that no chat text
  *                        is readable on the wire.
