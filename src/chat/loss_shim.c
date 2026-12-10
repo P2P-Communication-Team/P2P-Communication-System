@@ -1,7 +1,7 @@
 /*
  * loss_shim.c - optional test tool (no root needed): makes a REAL run of the node lose / duplicate UDP datagrams.
  *
- * It is an LD_PRELOAD library that intercepts sendto():
+ * It is an LD_PRELOAD library which intercepts sendto():
  *     P2P_LOSS=0.15   drop 15% of all outgoing datagrams        (data, ACKs, heartbeats - everything)
  *     P2P_DUP=0.05    send 5% of the datagrams twice
  * Loss is OFF until the process receives SIGUSR1 (so the mesh can form first); SIGUSR2 switches it off again.
