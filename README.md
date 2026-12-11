@@ -8,6 +8,7 @@ This project uses C++17, C11, POSIX UDP sockets, and its in-tree SHA-256/HMAC im
 ```sh
 make clean
 make
+
 make test
 ```
 
