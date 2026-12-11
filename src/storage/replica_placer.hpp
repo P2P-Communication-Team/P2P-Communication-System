@@ -16,10 +16,10 @@ struct PeerCandidate {
 
 class ReplicaPlacer {
 public:
-    // Selects up to replication_factor distinct target peers deterministically
-    // using Rendezvous (HRW) hashing over (file_id, chunk_index, peer_id).
-    // Excludes local_peer_id when enough remote peers exist so no single remote
-    // node is forced to hold 100% of every file.
+    // Selects the same globally ranked target peers at every node using
+    // Rendezvous (HRW) hashing over (file_id, chunk_index, peer_id). The local
+    // id is retained in the signature for compatibility, but placement must
+    // not depend on which peer happens to run the calculation.
     static std::vector<PeerCandidate> select_targets(
         const std::string& file_id,
         uint32_t chunk_index,
@@ -32,7 +32,6 @@ public:
 
         std::vector<PeerCandidate> unique_peers;
         unique_peers.reserve(active_peers.size());
-        size_t remote_count = 0;
         for (const auto& peer : active_peers) {
             const auto existing = std::find_if(
                 unique_peers.begin(), unique_peers.end(),
@@ -43,12 +42,9 @@ public:
                 continue;
             }
             unique_peers.push_back(peer);
-            if (peer.peer_id != local_peer_id) {
-                ++remote_count;
-            }
         }
 
-        const bool enough_remote_peers = remote_count >= replication_factor;
+        (void)local_peer_id;
         struct ScoredPeer {
             PeerCandidate candidate;
             uint64_t weight;
@@ -56,9 +52,6 @@ public:
         std::vector<ScoredPeer> scored;
         scored.reserve(unique_peers.size());
         for (const auto& peer : unique_peers) {
-            if (enough_remote_peers && peer.peer_id == local_peer_id) {
-                continue;
-            }
             scored.push_back({peer, compute_hrw_weight(file_id, chunk_index, peer.peer_id)});
         }
 

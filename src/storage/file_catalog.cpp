@@ -37,7 +37,8 @@ std::size_t FileCatalog::load_startup_files(const std::vector<std::filesystem::p
 
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& meta : loaded_files) {
-        files_[meta.file_id] = meta;
+        files_[FileChunker::hash_to_hex(meta.file_id)] = meta;
+        location_map_.register_file(meta);
         for (uint32_t i = 0; i < meta.total_chunks; ++i) {
             location_map_.add_replica(meta.file_id, i, local_peer_id_);
         }
@@ -45,12 +46,38 @@ std::size_t FileCatalog::load_startup_files(const std::vector<std::filesystem::p
     return loaded_files.size();
 }
 
+FileMetadata FileCatalog::share_file(const std::filesystem::path& file_path) {
+    FileMetadata meta = chunker_.split_file(file_path, chunk_store_dir_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto key = FileChunker::hash_to_hex(meta.file_id);
+    files_[key] = meta;
+    location_map_.register_file(meta);
+    for (uint32_t i = 0; i < meta.total_chunks; ++i) location_map_.add_replica(meta.file_id, i, local_peer_id_);
+    return meta;
+}
+
 void FileCatalog::upsert_remote_file(const FileMetadata& meta, PeerID owner_peer_id) {
     std::lock_guard<std::mutex> lock(mutex_);
-    files_[meta.file_id] = meta;
+    files_[FileChunker::hash_to_hex(meta.file_id)] = meta;
+    location_map_.register_file(meta);
     for (uint32_t i = 0; i < meta.total_chunks; ++i) {
         location_map_.add_replica(meta.file_id, i, owner_peer_id);
     }
+}
+
+void FileCatalog::upsert_metadata(const FileMetadata& meta) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    files_[FileChunker::hash_to_hex(meta.file_id)] = meta;
+    location_map_.register_file(meta);
+}
+
+void FileCatalog::remove_local_chunk(const Sha256Hash& file_id, uint32_t chunk_index) {
+    location_map_.remove_replica(file_id, chunk_index, local_peer_id_);
+}
+
+void FileCatalog::set_peer_chunk(const Sha256Hash& file_id, uint32_t chunk_index, PeerID peer_id, bool present) {
+    if (present) location_map_.add_replica(file_id, chunk_index, peer_id);
+    else location_map_.remove_replica(file_id, chunk_index, peer_id);
 }
 
 void FileCatalog::update_peer_bitfield(
@@ -59,7 +86,7 @@ void FileCatalog::update_peer_bitfield(
     const std::vector<uint8_t>& bitmask
 ) {
     std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = files_.find(file_id);
+    const auto it = files_.find(FileChunker::hash_to_hex(file_id));
     if (it == files_.end()) {
         return;
     }
@@ -95,7 +122,7 @@ std::set<PeerID> FileCatalog::get_file_holders(const Sha256Hash& file_id) const 
     uint32_t total_chunks = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = files_.find(file_id);
+        const auto it = files_.find(FileChunker::hash_to_hex(file_id));
         if (it == files_.end()) {
             return {};
         }
@@ -114,7 +141,7 @@ std::vector<uint8_t> FileCatalog::build_local_bitfield(const Sha256Hash& file_id
     uint32_t total_chunks = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = files_.find(file_id);
+        const auto it = files_.find(FileChunker::hash_to_hex(file_id));
         if (it == files_.end()) {
             return {};
         }

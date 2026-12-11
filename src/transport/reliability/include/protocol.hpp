@@ -470,18 +470,21 @@ inline bool decode(const std::vector<uint8_t>& p, std::vector<PeerEntry>& peers)
 struct FileManifest {
     uint32_t file_id = 0;
     uint64_t file_size = 0;
-    uint16_t chunk_size = static_cast<uint16_t>(DEFAULT_CHUNK_SIZE);
+    // Zero on the wire encodes 64 KiB, which cannot be represented in the legacy u16 field.
+    uint16_t chunk_size = 0;
     std::string name;
     uint8_t sha256[SHA256_SIZE] = {0};    // whole-file integrity hash, verified after download
 
     uint32_t chunkCount() const {
-        return chunk_size == 0 ? 0 : static_cast<uint32_t>((file_size + chunk_size - 1) / chunk_size);
+        const uint32_t size = chunk_size == 0 ? 65536u : chunk_size;
+        return static_cast<uint32_t>((file_size + size - 1) / size);
     }
     size_t chunkLength(uint32_t index) const {    // the last chunk may be shorter
-        uint64_t offset = static_cast<uint64_t>(index) * chunk_size;
+        const uint32_t size = chunk_size == 0 ? 65536u : chunk_size;
+        uint64_t offset = static_cast<uint64_t>(index) * size;
         if (offset >= file_size) return 0;
         uint64_t left = file_size - offset;
-        return static_cast<size_t>(left < chunk_size ? left : chunk_size);
+        return static_cast<size_t>(left < size ? left : size);
     }
 };
 inline std::vector<uint8_t> encode(const FileManifest& m) {
@@ -498,7 +501,7 @@ inline bool decode(const std::vector<uint8_t>& p, FileManifest& m) {
     std::vector<uint8_t> hash = r.bytes(SHA256_SIZE);
     if (!r.ok() || r.remaining() != 0) return false;
     std::memcpy(m.sha256, hash.data(), SHA256_SIZE);
-    return m.chunk_size > 0 && m.chunk_size <= MAX_CHUNK_DATA_SIZE;
+    return m.chunk_size == 0 || m.chunk_size <= MAX_CHUNK_DATA_SIZE;
 }
 
 // ---- CHUNK_REQ / CHUNK_STORE : file_id(4) chunk_index(4) -------------------------------------------------

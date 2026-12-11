@@ -103,20 +103,14 @@ void StorageSyncHandler::on_graceful_leave(const std::vector<PeerCandidate>& rem
 
             auto holders = catalog_.get_chunk_holders(meta.file_id, idx);
             holders.erase(local_peer_id_);
-            if (holders.size() >= ChunkLocationMap::MIN_REPLICATION_FACTOR) continue;
 
-            auto targets = ReplicaPlacer::select_targets(
-                hex_id, idx, local_peer_id_, remaining_peers, ChunkLocationMap::MIN_REPLICATION_FACTOR);
-
-            for (const auto& target : targets) {
+            // A graceful shutdown is the last chance to avoid stranding chunks. Copy to every
+            // surviving peer before LEAVE; normal HRW placement can rebalance afterward.
+            for (const auto& target : remaining_peers) {
                 if (target.peer_id == local_peer_id_) continue;
-                if (holders.count(target.peer_id) > 0) continue;
                 rdt_send_(target.peer_id, kFileAnnounceMsgType, serialize_file_announce(meta));
                 push_chunk_to_peer(target.peer_id, meta.file_id, idx);
                 holders.insert(target.peer_id);
-                if (holders.size() >= ChunkLocationMap::MIN_REPLICATION_FACTOR) {
-                    break;
-                }
             }
         }
     }
