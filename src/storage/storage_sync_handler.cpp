@@ -1,35 +1,124 @@
 #include "storage_sync_handler.hpp"
-#include <arpa/inet.h> // htons, htonl, ntohs, ntohl
+#include <arpa/inet.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 
 namespace p2p::storage {
 
-constexpr uint8_t MSG_FILE_ANNOUNCE = 0x30;
-constexpr uint8_t MSG_BITFIELD      = 0x31;
+StorageSyncHandler::StorageSyncHandler(PeerID local_peer_id, FileCatalog& catalog, RdtSendFn rdt_send,
+                                       ChunkStore* chunk_store)
+    : local_peer_id_(local_peer_id),
+      catalog_(catalog),
+      rdt_send_(std::move(rdt_send)),
+      chunk_store_(chunk_store) {}
 
-StorageSyncHandler::StorageSyncHandler(PeerID local_peer_id, FileCatalog& catalog, RdtSendFn rdt_send)
-    : local_peer_id_(local_peer_id), catalog_(catalog), rdt_send_(std::move(rdt_send)) {}
+std::string StorageSyncHandler::hash_to_hex(const Sha256Hash& hash) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(hash.size() * 2);
+    for (uint8_t b : hash) {
+        out.push_back(kHex[(b >> 4) & 0x0F]);
+        out.push_back(kHex[b & 0x0F]);
+    }
+    return out;
+}
 
-void StorageSyncHandler::on_peer_joined(PeerID new_peer_id) {
-    for (const FileMetadata& meta : catalog_.get_all_files()) {
-        std::vector<uint8_t> packet;
-        packet.reserve(1 + 50 + meta.filename.size());
-        packet.push_back(MSG_FILE_ANNOUNCE);
-        const auto payload = serialize_file_announce(meta);
-        packet.insert(packet.end(), payload.begin(), payload.end());
-        rdt_send_(new_peer_id, packet);
+void StorageSyncHandler::set_bit(std::vector<uint8_t>& bitmask, uint32_t chunk_index) const {
+    const size_t byte_idx = chunk_index / 8;
+    const uint8_t bit_mask = static_cast<uint8_t>(1u << (7u - (chunk_index % 8)));
+    if (bitmask.size() <= byte_idx) {
+        bitmask.resize(byte_idx + 1, 0);
+    }
+    bitmask[byte_idx] |= bit_mask;
+}
+
+void StorageSyncHandler::push_chunk_to_peer(PeerID target_peer, const Sha256Hash& file_id, uint32_t chunk_index) {
+    if (!chunk_store_ || !rdt_send_) return;
+
+    const std::string hex_id = hash_to_hex(file_id);
+    std::vector<uint8_t> chunk_bytes;
+    if (!chunk_store_->get_chunk(hex_id, chunk_index, chunk_bytes)) {
+        return;
     }
 
-    for (const auto& [file_id, bitmask] : catalog_.build_local_bitfield()) {
-        std::vector<uint8_t> packet;
-        packet.push_back(MSG_BITFIELD);
-        const auto payload = serialize_bitfield(file_id, bitmask);
-        packet.insert(packet.end(), payload.begin(), payload.end());
-        rdt_send_(new_peer_id, packet);
+    auto push_payload = serialize_replica_push(file_id, chunk_index, chunk_bytes);
+    rdt_send_(target_peer, kReplicaPushMsgType, push_payload);
+}
+
+void StorageSyncHandler::on_peer_joined(PeerID new_peer_id) {
+    on_peer_joined(new_peer_id, {});
+}
+
+void StorageSyncHandler::on_peer_joined(PeerID new_peer_id, const std::vector<PeerCandidate>& active_peers) {
+    if (!rdt_send_ || new_peer_id == local_peer_id_) return;
+    known_peers_.insert(new_peer_id);
+
+    for (const FileMetadata& meta : catalog_.get_all_files()) {
+        const auto local_bitfield = catalog_.build_local_bitfield(meta.file_id);
+        const auto cache_key = std::make_pair(new_peer_id, meta.file_id);
+        auto sent_it = last_sent_bitfields_.find(cache_key);
+        if (sent_it == last_sent_bitfields_.end() || sent_it->second != local_bitfield) {
+            rdt_send_(new_peer_id, kFileAnnounceMsgType, serialize_file_announce(meta));
+            if (!local_bitfield.empty()) {
+                rdt_send_(new_peer_id, kBitfieldMsgType, serialize_bitfield(meta.file_id, local_bitfield));
+            }
+            last_sent_bitfields_[cache_key] = local_bitfield;
+        }
+
+        if (!chunk_store_ || active_peers.empty()) continue;
+
+        const std::string hex_id = hash_to_hex(meta.file_id);
+        for (uint32_t idx = 0; idx < meta.total_chunks; ++idx) {
+            auto holders = catalog_.get_chunk_holders(meta.file_id, idx);
+            if (holders.count(new_peer_id) > 0) continue;
+            if (holders.size() >= ChunkLocationMap::MIN_REPLICATION_FACTOR) continue;
+            if (!chunk_store_->has_chunk(hex_id, idx)) continue;
+
+            auto targets = ReplicaPlacer::select_targets(
+                hex_id, idx, local_peer_id_, active_peers, ChunkLocationMap::MIN_REPLICATION_FACTOR);
+            for (const auto& target : targets) {
+                if (target.peer_id == new_peer_id) {
+                    push_chunk_to_peer(new_peer_id, meta.file_id, idx);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void StorageSyncHandler::on_graceful_leave(const std::vector<PeerCandidate>& remaining_peers) {
+    if (!chunk_store_ || !rdt_send_ || remaining_peers.empty()) return;
+    for (const auto& p : remaining_peers) {
+        if (p.peer_id != local_peer_id_) known_peers_.insert(p.peer_id);
+    }
+
+    for (const FileMetadata& meta : catalog_.get_all_files()) {
+        const std::string hex_id = hash_to_hex(meta.file_id);
+        for (uint32_t idx = 0; idx < meta.total_chunks; ++idx) {
+            if (!chunk_store_->has_chunk(hex_id, idx)) continue;
+
+            auto holders = catalog_.get_chunk_holders(meta.file_id, idx);
+            holders.erase(local_peer_id_);
+            if (holders.size() >= ChunkLocationMap::MIN_REPLICATION_FACTOR) continue;
+
+            auto targets = ReplicaPlacer::select_targets(
+                hex_id, idx, local_peer_id_, remaining_peers, ChunkLocationMap::MIN_REPLICATION_FACTOR);
+
+            for (const auto& target : targets) {
+                if (target.peer_id == local_peer_id_) continue;
+                if (holders.count(target.peer_id) > 0) continue;
+                rdt_send_(target.peer_id, kFileAnnounceMsgType, serialize_file_announce(meta));
+                push_chunk_to_peer(target.peer_id, meta.file_id, idx);
+                holders.insert(target.peer_id);
+                if (holders.size() >= ChunkLocationMap::MIN_REPLICATION_FACTOR) {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -38,14 +127,59 @@ void StorageSyncHandler::on_storage_control_packet(
     uint8_t msg_type,
     const std::vector<uint8_t>& payload
 ) {
+    if (sender_id != local_peer_id_) known_peers_.insert(sender_id);
     try {
-        if (msg_type == MSG_FILE_ANNOUNCE) {
+        if (msg_type == kFileAnnounceMsgType) {
             catalog_.upsert_remote_file(deserialize_file_announce(payload), sender_id);
-        } else if (msg_type == MSG_BITFIELD) {
+        } else if (msg_type == kBitfieldMsgType) {
             Sha256Hash file_id;
             std::vector<uint8_t> bitmask;
             deserialize_bitfield(payload, file_id, bitmask);
             catalog_.update_peer_bitfield(file_id, sender_id, bitmask);
+        } else if (msg_type == kReplicaPushMsgType) {
+            Sha256Hash file_id;
+            uint32_t chunk_index = 0;
+            std::vector<uint8_t> chunk_data;
+            deserialize_replica_push(payload, file_id, chunk_index, chunk_data);
+
+            if (chunk_store_) {
+                chunk_store_->put_chunk(hash_to_hex(file_id), chunk_index, chunk_data);
+            }
+
+            auto local_bf = catalog_.build_local_bitfield(file_id);
+            set_bit(local_bf, chunk_index);
+            catalog_.update_peer_bitfield(file_id, local_peer_id_, local_bf);
+
+            if (rdt_send_) {
+                auto have_payload = serialize_chunk_have(file_id, chunk_index);
+                std::set<PeerID> notify_peers = known_peers_;
+                auto holders = catalog_.get_file_holders(file_id);
+                notify_peers.insert(holders.begin(), holders.end());
+                notify_peers.insert(sender_id);
+                for (PeerID p : notify_peers) {
+                    if (p != local_peer_id_) {
+                        rdt_send_(p, kChunkHaveMsgType, have_payload);
+                    }
+                }
+            }
+        } else if (msg_type == kChunkHaveMsgType) {
+            Sha256Hash file_id;
+            uint32_t chunk_index = 0;
+            deserialize_chunk_have(payload, file_id, chunk_index);
+
+            std::vector<uint8_t> sender_bf;
+            for (const auto& meta : catalog_.get_all_files()) {
+                if (meta.file_id == file_id) {
+                    for (uint32_t i = 0; i < meta.total_chunks; ++i) {
+                        if (catalog_.get_chunk_holders(file_id, i).count(sender_id) > 0) {
+                            set_bit(sender_bf, i);
+                        }
+                    }
+                    break;
+                }
+            }
+            set_bit(sender_bf, chunk_index);
+            catalog_.update_peer_bitfield(file_id, sender_id, sender_bf);
         }
     } catch (const std::exception&) {
         // Ignore malformed storage-control packets.
@@ -156,11 +290,89 @@ void StorageSyncHandler::deserialize_bitfield(
     std::memcpy(&bitmask_length, payload.data() + 32, sizeof(bitmask_length));
     bitmask_length = ntohs(bitmask_length);
 
-    if (payload.size() != 34 + bitmask_length) {
+    if (payload.size() != 34u + static_cast<size_t>(bitmask_length)) {
         throw std::invalid_argument("invalid bitfield length");
     }
 
     out_bitmask.assign(payload.begin() + 34, payload.end());
+}
+
+std::vector<uint8_t> StorageSyncHandler::serialize_replica_push(
+    const Sha256Hash& file_id,
+    uint32_t chunk_index,
+    const std::vector<uint8_t>& chunk_data
+) {
+    std::vector<uint8_t> payload;
+    payload.reserve(40 + chunk_data.size());
+    payload.insert(payload.end(), file_id.begin(), file_id.end());
+
+    uint32_t net_idx = htonl(chunk_index);
+    const auto* idx_bytes = reinterpret_cast<const uint8_t*>(&net_idx);
+    payload.insert(payload.end(), idx_bytes, idx_bytes + sizeof(net_idx));
+
+    uint32_t net_len = htonl(static_cast<uint32_t>(chunk_data.size()));
+    const auto* len_bytes = reinterpret_cast<const uint8_t*>(&net_len);
+    payload.insert(payload.end(), len_bytes, len_bytes + sizeof(net_len));
+
+    payload.insert(payload.end(), chunk_data.begin(), chunk_data.end());
+    return payload;
+}
+
+void StorageSyncHandler::deserialize_replica_push(
+    const std::vector<uint8_t>& payload,
+    Sha256Hash& out_file_id,
+    uint32_t& out_chunk_index,
+    std::vector<uint8_t>& out_chunk_data
+) {
+    if (payload.size() < 40) {
+        throw std::invalid_argument("truncated replica push");
+    }
+
+    std::copy_n(payload.begin(), 32, out_file_id.begin());
+
+    uint32_t net_idx = 0;
+    std::memcpy(&net_idx, payload.data() + 32, sizeof(net_idx));
+    out_chunk_index = ntohl(net_idx);
+
+    uint32_t net_len = 0;
+    std::memcpy(&net_len, payload.data() + 36, sizeof(net_len));
+    uint32_t data_len = ntohl(net_len);
+
+    if (payload.size() != 40 + static_cast<size_t>(data_len)) {
+        throw std::invalid_argument("invalid replica push length");
+    }
+
+    out_chunk_data.assign(payload.begin() + 40, payload.end());
+}
+
+std::vector<uint8_t> StorageSyncHandler::serialize_chunk_have(
+    const Sha256Hash& file_id,
+    uint32_t chunk_index
+) {
+    std::vector<uint8_t> payload;
+    payload.reserve(36);
+    payload.insert(payload.end(), file_id.begin(), file_id.end());
+
+    uint32_t net_idx = htonl(chunk_index);
+    const auto* idx_bytes = reinterpret_cast<const uint8_t*>(&net_idx);
+    payload.insert(payload.end(), idx_bytes, idx_bytes + sizeof(net_idx));
+    return payload;
+}
+
+void StorageSyncHandler::deserialize_chunk_have(
+    const std::vector<uint8_t>& payload,
+    Sha256Hash& out_file_id,
+    uint32_t& out_chunk_index
+) {
+    if (payload.size() != 36) {
+        throw std::invalid_argument("invalid chunk have length");
+    }
+
+    std::copy_n(payload.begin(), 32, out_file_id.begin());
+
+    uint32_t net_idx = 0;
+    std::memcpy(&net_idx, payload.data() + 32, sizeof(net_idx));
+    out_chunk_index = ntohl(net_idx);
 }
 
 } // namespace p2p::storage

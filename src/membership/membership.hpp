@@ -32,6 +32,7 @@ struct ActivePeer {
 
 using PeerFailedCb   = std::function<void(uint16_t peer_id)>;
 using PeerJoinedCb   = std::function<void(const ActivePeer& peer)>;
+using PeerLeavingCb  = std::function<void(uint16_t leaving_peer_id, const std::vector<ActivePeer>& remaining_peers)>;
 using SessionResetCb = std::function<void(uint16_t peer_id)>;
 using SendDatagramFn = std::function<bool(uint32_t dst_ipv4_host, uint16_t dst_port,
                                           const std::vector<uint8_t>& datagram)>;
@@ -58,7 +59,9 @@ public:
     uint32_t local_incarnation() const { return local_incarnation_; }
 
     void on_peer_failed(PeerFailedCb cb);
+    void on_peer_left(PeerFailedCb cb);
     void on_peer_joined(PeerJoinedCb cb);
+    void on_peer_leaving(PeerLeavingCb cb);
     void on_peer_restarted(SessionResetCb cb);
 
     void notify_activity_by_id(uint16_t peer_id);
@@ -92,6 +95,7 @@ private:
     std::mutex                  cb_mutex_;
     std::vector<PeerFailedCb>   failed_cbs_;
     std::vector<PeerJoinedCb>   join_cbs_;
+    std::vector<PeerLeavingCb>  leaving_cbs_;
     std::vector<SessionResetCb> reset_cbs_;
 
     std::thread heartbeat_thread_;
