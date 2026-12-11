@@ -384,6 +384,9 @@ void test_rapid_five_node_churn() {
         for (int i = 2; i < 5; ++i) {
             if (nodes[i].store->has_chunk(hex_a, c)) ++physical_copies;
         }
+        if (physical_copies < 2) {
+            std::cerr << "under-replicated physical chunk=" << c << " copies=" << physical_copies << "\n";
+        }
         assert(physical_copies >= 2);
     }
 

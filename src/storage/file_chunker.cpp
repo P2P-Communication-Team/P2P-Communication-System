@@ -4,8 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <memory>
-#include <openssl/evp.h>
+#include "auth.hpp"
 #include <sstream>
 #include <stdexcept>
 
@@ -18,26 +17,11 @@ FileChunker::FileChunker(uint32_t chunk_size) : chunk_size_(chunk_size) {
 }
 
 Sha256Hash FileChunker::compute_sha256(const uint8_t* data, std::size_t len) {
-    Sha256Hash digest{};
-    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
-    if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1 ||
-        (len != 0 && (data == nullptr || EVP_DigestUpdate(context.get(), data, len) != 1))) {
-        throw std::runtime_error("Failed to initialize or update SHA-256 digest");
-    }
-
-    unsigned int digest_size = 0;
-    if (EVP_DigestFinal_ex(context.get(), digest.data(), &digest_size) != 1 || digest_size != digest.size()) {
-        throw std::runtime_error("Failed to finalize SHA-256 digest");
-    }
-    return digest;
+    return p2p::sha256(data, len);
 }
 
 Sha256Hash FileChunker::compute_file_sha256(const std::filesystem::path& file_path) {
-    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
-    if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1) {
-        throw std::runtime_error("Failed to initialize SHA-256 digest");
-    }
-
+    p2p::Sha256 hash;
     std::ifstream input(file_path, std::ios::binary);
     if (!input) {
         throw std::runtime_error("Unable to open file for hashing: " + file_path.string());
@@ -47,20 +31,13 @@ Sha256Hash FileChunker::compute_file_sha256(const std::filesystem::path& file_pa
     while (input) {
         input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         const auto count = input.gcount();
-        if (count > 0 && EVP_DigestUpdate(context.get(), buffer.data(), static_cast<std::size_t>(count)) != 1) {
-            throw std::runtime_error("Failed to update SHA-256 digest");
-        }
+        if (count > 0) hash.update(reinterpret_cast<const uint8_t*>(buffer.data()), static_cast<size_t>(count));
     }
     if (!input.eof()) {
         throw std::runtime_error("Failed while reading file for hashing: " + file_path.string());
     }
 
-    Sha256Hash digest{};
-    unsigned int digest_size = 0;
-    if (EVP_DigestFinal_ex(context.get(), digest.data(), &digest_size) != 1 || digest_size != digest.size()) {
-        throw std::runtime_error("Failed to finalize SHA-256 digest");
-    }
-    return digest;
+    return hash.finish();
 }
 
 std::string FileChunker::hash_to_hex(const Sha256Hash& hash) {
@@ -98,6 +75,7 @@ FileMetadata FileChunker::split_file(
     meta.chunk_size = chunk_size_;
     meta.total_chunks = static_cast<uint32_t>(chunk_count);
     meta.chunk_hashes.reserve(meta.total_chunks);
+    meta.chunks.reserve(meta.total_chunks);
 
     std::filesystem::create_directories(chunk_store_dir);
     std::ifstream input(source_path, std::ios::binary);
@@ -127,6 +105,7 @@ FileMetadata FileChunker::split_file(
         }
 
         meta.chunk_hashes.push_back(chunk_hash);
+        meta.chunks.push_back(ChunkInfo{index, static_cast<uint32_t>(chunk.size()), chunk_hash});
         bytes_remaining -= bytes_to_read;
     }
     if (bytes_remaining != 0 || input.peek() != std::char_traits<char>::eof()) {
@@ -171,7 +150,8 @@ bool FileChunker::reassemble_file(
             }
 
             std::vector<uint8_t> chunk((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-            if (!input.eof() || !verify_chunk(chunk, meta.chunk_hashes[index])) {
+            // istreambuf_iterator reads the underlying streambuf directly and does not set eofbit.
+            if (input.bad() || !verify_chunk(chunk, meta.chunk_hashes[index])) {
                 output.close();
                 std::filesystem::remove(output_path);
                 return false;

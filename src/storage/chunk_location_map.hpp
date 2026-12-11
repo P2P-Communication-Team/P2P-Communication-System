@@ -33,6 +33,7 @@ private:
 
     struct ChunkKeyHasher {
         std::size_t operator()(const ChunkKey& key) const noexcept;
+        std::size_t operator()(const Sha256Hash& key) const noexcept;
     };
 
     mutable std::mutex mutex_;

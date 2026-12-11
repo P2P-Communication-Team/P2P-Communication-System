@@ -6,8 +6,10 @@
 int main() {
     p2p::storage::ChunkLocationMap map;
 
-    p2p::storage::Sha256Hash file_id = "test_file";
-    p2p::storage::Sha256Hash other_file_id = "another_file";
+    p2p::storage::Sha256Hash file_id{};
+    p2p::storage::Sha256Hash other_file_id{};
+    file_id[0] = 1;
+    other_file_id[0] = 2;
     uint32_t chunk_index = 0;
     p2p::storage::PeerID peer_id = 1;
 

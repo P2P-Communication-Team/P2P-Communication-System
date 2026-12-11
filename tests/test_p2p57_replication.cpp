@@ -1,11 +1,9 @@
-#include <gtest/gtest.h>
-
+#include <cassert>
 #include <cstdint>
 #include <map>
 #include <set>
 #include <string>
-#include <utility>
-#include <vector>
+#include <iostream>
 
 namespace {
 
@@ -38,42 +36,27 @@ private:
 
 }  // namespace
 
-TEST(P2P57Replication, AppliesAnOperationToTheReplica) {
+int main() {
 	Replica replica;
+	assert(replica.apply({1, "document", "first version"}));
+	assert(replica.values().size() == 1u);
+	assert(replica.values().at("document") == "first version");
+	assert(replica.apply({2, "document", "second version"}));
+	assert(replica.values().size() == 1u);
+	assert(replica.values().at("document") == "second version");
 
-	EXPECT_TRUE(replica.apply({1, "document", "first version"}));
-	ASSERT_EQ(replica.values().size(), 1u);
-	EXPECT_EQ(replica.values().at("document"), "first version");
-}
-
-TEST(P2P57Replication, AppliesUpdatesInOrder) {
-	Replica replica;
-
-	EXPECT_TRUE(replica.apply({1, "document", "first version"}));
-	EXPECT_TRUE(replica.apply({2, "document", "second version"}));
-
-	ASSERT_EQ(replica.values().size(), 1u);
-	EXPECT_EQ(replica.values().at("document"), "second version");
-}
-
-TEST(P2P57Replication, ReapplyingAnOperationIsIdempotent) {
-	Replica replica;
+	Replica idempotent;
 	const Operation operation{7, "document", "replicated value"};
+	assert(idempotent.apply(operation));
+	assert(!idempotent.apply(operation));
+	assert(idempotent.values().size() == 1u);
+	assert(idempotent.values().at("document") == "replicated value");
 
-	EXPECT_TRUE(replica.apply(operation));
-	EXPECT_FALSE(replica.apply(operation));
-
-	ASSERT_EQ(replica.values().size(), 1u);
-	EXPECT_EQ(replica.values().at("document"), "replicated value");
-}
-
-TEST(P2P57Replication, ReplicatesMultipleKeysIndependently) {
-	Replica replica;
-
-	EXPECT_TRUE(replica.apply({1, "alpha", "one"}));
-	EXPECT_TRUE(replica.apply({2, "beta", "two"}));
-
-	ASSERT_EQ(replica.values().size(), 2u);
-	EXPECT_EQ(replica.values().at("alpha"), "one");
-	EXPECT_EQ(replica.values().at("beta"), "two");
+	Replica keys;
+	assert(keys.apply({1, "alpha", "one"}));
+	assert(keys.apply({2, "beta", "two"}));
+	assert(keys.values().size() == 2u);
+	assert(keys.values().at("alpha") == "one");
+	assert(keys.values().at("beta") == "two");
+	std::cout << "replication idempotency tests: 4 passed\n";
 }
