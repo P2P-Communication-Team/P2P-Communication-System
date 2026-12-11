@@ -168,7 +168,8 @@ bool FileChunker::reassemble_file(
         }
 
         output.close();
-        if (!output || bytes_written != meta.file_size || compute_file_sha256(output_path) != meta.file_id) {
+        const auto final_hash = compute_file_sha256(output_path);
+        if (!output || bytes_written != meta.file_size || final_hash != meta.file_id) {
             std::filesystem::remove(output_path);
             return false;
         }

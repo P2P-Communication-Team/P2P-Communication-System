@@ -21,6 +21,7 @@ public:
     void upsert_remote_file(const FileMetadata& meta, PeerID owner_peer_id);
     void upsert_metadata(const FileMetadata& meta);
     void remove_local_chunk(const Sha256Hash& file_id, uint32_t chunk_index);
+    void set_peer_chunk(const Sha256Hash& file_id, uint32_t chunk_index, PeerID peer_id, bool present);
     void update_peer_bitfield(const Sha256Hash& file_id, PeerID peer_id, const std::vector<uint8_t>& bitmask);
     void on_peer_disconnected(PeerID peer_id);
 

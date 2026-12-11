@@ -75,6 +75,11 @@ void FileCatalog::remove_local_chunk(const Sha256Hash& file_id, uint32_t chunk_i
     location_map_.remove_replica(file_id, chunk_index, local_peer_id_);
 }
 
+void FileCatalog::set_peer_chunk(const Sha256Hash& file_id, uint32_t chunk_index, PeerID peer_id, bool present) {
+    if (present) location_map_.add_replica(file_id, chunk_index, peer_id);
+    else location_map_.remove_replica(file_id, chunk_index, peer_id);
+}
+
 void FileCatalog::update_peer_bitfield(
     const Sha256Hash& file_id,
     PeerID peer_id,

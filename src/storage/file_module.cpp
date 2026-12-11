@@ -13,8 +13,8 @@ namespace p2p::files {
 using namespace p2p::storage;
 
 namespace {
-// 44 bytes of chunk identity/hash + protocol header + optional HMAC fit under 1024 bytes.
-constexpr size_t kSlice = 950;
+// 44 bytes of chunk identity/hash + wire framing and optional HMAC stay <=1024 bytes.
+constexpr size_t kSlice = 948;
 constexpr size_t kMaxSources = 4;
 
 void put32(std::vector<uint8_t>& out, uint32_t v) {
@@ -111,6 +111,35 @@ std::string FileModule::startDownload(const std::string& args) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     FileMetadata* meta = findMeta(id);
     if (!meta) return "unknown file id; request /files again";
+    bool all_local = true;
+    if (meta->chunk_hashes.size() < meta->total_chunks) meta->chunk_hashes.resize(meta->total_chunks);
+    if (meta->chunks.size() < meta->total_chunks) meta->chunks.resize(meta->total_chunks);
+    for (uint32_t i = 0; i < meta->total_chunks; ++i) {
+        std::ifstream chunk(chunkPath(meta->file_id, i), std::ios::binary);
+        if (!chunk) { all_local = false; break; }
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(chunk)), {});
+        const Sha256Hash hash = FileChunker::compute_sha256(bytes.data(), bytes.size());
+        if (meta->chunk_hashes[i] != Sha256Hash{} && meta->chunk_hashes[i] != hash) { all_local = false; break; }
+        meta->chunk_hashes[i] = hash;
+        meta->chunks[i] = ChunkInfo{i, static_cast<uint32_t>(bytes.size()), hash};
+    }
+    if (all_local) {
+        catalog_.upsert_metadata(*meta);
+        FileChunker chunker(meta->chunk_size);
+        const std::string target = output.empty() ? meta->filename : output;
+        if (chunker.reassemble_file(*meta, chunk_root_, target)) {
+            if (print_) print_("download complete: " + target);
+            return "download complete: " + target;
+        }
+        const ChunkHave withdrawal{id, 0, std::vector<uint8_t>((meta->total_chunks + 7) / 8, 0)};
+        for (uint32_t i = 0; i < meta->total_chunks; ++i) {
+            std::error_code ec;
+            std::filesystem::remove(chunkPath(meta->file_id, i), ec);
+            catalog_.remove_local_chunk(meta->file_id, i);
+        }
+        for (const auto& peer : activePeers()) if (peer.peer_id != local_id_)
+            send_(peer.endpoint, STREAM_FILE_META, CHUNK_HAVE, encode(withdrawal), 0);
+    }
     auto holders = catalog_.get_file_holders(meta->file_id);
     size_t added_sources = 0;
     for (uint16_t peer_id : holders) {
@@ -134,13 +163,29 @@ void FileModule::answerChunkRequest(const PeerIdentity& peer, uint16_t stream, u
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     FileMetadata* meta = findMeta(id);
     if (!meta || index >= meta->total_chunks) {
+        const auto peers = activePeers();
+        const auto requester = std::find_if(peers.begin(), peers.end(), [&](const chat::PeerView& p) { return p.endpoint == peer; });
+        if (requester != peers.end()) placement_pending_.erase({id, index, requester->peer_id});
         send_(peer, stream, CHUNK_NAK, encode(ChunkNak{id, index, NAK_NO_CHUNK}), 0); return;
     }
     std::ifstream in(chunkPath(meta->file_id, index), std::ios::binary);
-    if (!in) { send_(peer, stream, CHUNK_NAK, encode(ChunkNak{id, index, NAK_NO_CHUNK}), 0); return; }
+    if (!in) {
+        const auto peers = activePeers();
+        const auto requester = std::find_if(peers.begin(), peers.end(), [&](const chat::PeerView& p) { return p.endpoint == peer; });
+        if (requester != peers.end()) placement_pending_.erase({id, index, requester->peer_id});
+        catalog_.set_peer_chunk(meta->file_id, index, local_id_, false);
+        const ChunkHave withdrawal{id, index, {0}};
+        for (const auto& p : peers) if (p.peer_id != local_id_)
+            send_(p.endpoint, STREAM_FILE_META, CHUNK_HAVE, encode(withdrawal), 0);
+        send_(peer, stream, CHUNK_NAK, encode(ChunkNak{id, index, NAK_NO_CHUNK}), 0); return;
+    }
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
-    if (index >= meta->chunks.size()) return;
-    const auto& expected = meta->chunks[index].sha256;
+    const Sha256Hash actual_hash = FileChunker::compute_sha256(bytes.data(), bytes.size());
+    if (index < meta->chunks.size() && meta->chunks[index].size != 0 && meta->chunks[index].sha256 != actual_hash) {
+        send_(peer, stream, CHUNK_NAK, encode(ChunkNak{id, index, NAK_NO_CHUNK}), 0);
+        return;
+    }
+    const auto& expected = actual_hash;
     std::shared_ptr<const chat::crypto::ChatCipher> cipher;
     { std::lock_guard<std::recursive_mutex> lock(mutex_); cipher = cipher_; }
     if (cipher) {
@@ -171,6 +216,11 @@ void FileModule::onPacket(const PeerIdentity& from, const Packet& packet) {
         meta.total_chunks = wire.chunkCount(); meta.filename = wire.name; std::copy(wire.sha256, wire.sha256 + 32, meta.file_id.begin());
         auto peers = activePeers(); auto owner = std::find_if(peers.begin(), peers.end(), [&](const chat::PeerView& p){ return p.endpoint == from; });
         if (owner == peers.end()) return;
+        // Refreshing a manifest must preserve metadata for chunks already stored here.
+        if (const FileMetadata* current = findMeta(wire.file_id); current && current->file_id == meta.file_id) {
+            meta.chunks = current->chunks;
+            meta.chunk_hashes = current->chunk_hashes;
+        }
         catalog_.upsert_metadata(meta);
         { std::lock_guard<std::recursive_mutex> lock(mutex_); metadata_[wire.file_id] = std::move(meta); }
         return;
@@ -180,10 +230,12 @@ void FileModule::onPacket(const PeerIdentity& from, const Packet& packet) {
         FileMetadata* meta = findMeta(have.file_id); if (!meta) return;
         auto peers = activePeers(); auto owner = std::find_if(peers.begin(), peers.end(), [&](const chat::PeerView& p){ return p.endpoint == from; });
         if (owner == peers.end()) return;
-        std::vector<uint8_t> bits((meta->total_chunks + 7) / 8, 0);
         for (uint32_t i = 0; i < have.bitmap.size() * 8 && have.first_chunk + i < meta->total_chunks; ++i)
-            if (have.get(i)) bits[(have.first_chunk + i) / 8] |= static_cast<uint8_t>(1u << ((have.first_chunk + i) % 8));
-        catalog_.update_peer_bitfield(meta->file_id, owner->peer_id, bits);
+        {
+            const uint32_t chunk = have.first_chunk + i;
+            catalog_.set_peer_chunk(meta->file_id, chunk, owner->peer_id, have.get(i));
+            placement_pending_.erase({have.file_id, chunk, owner->peer_id});
+        }
         tick();
         return;
     }
@@ -191,6 +243,34 @@ void FileModule::onPacket(const PeerIdentity& from, const Packet& packet) {
         ChunkRef ref; if (!decode(packet.payload, ref)) return;
         if (type == CHUNK_REQ) answerChunkRequest(from, packet.header.stream_id, ref.file_id, ref.chunk_index);
         else {
+            FileMetadata* meta = findMeta(ref.file_id);
+            if (!meta || ref.chunk_index >= meta->total_chunks) return;
+            const auto existing_path = chunkPath(meta->file_id, ref.chunk_index);
+            if (std::filesystem::exists(existing_path)) {
+                std::ifstream stored(existing_path, std::ios::binary);
+                std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stored)), {});
+                Sha256Hash expected{};
+                if (ref.chunk_index < meta->chunks.size()) expected = meta->chunks[ref.chunk_index].sha256;
+                if (expected == Sha256Hash{} && ref.chunk_index < meta->chunk_hashes.size()) expected = meta->chunk_hashes[ref.chunk_index];
+                if (expected != Sha256Hash{} && FileChunker::verify_chunk(bytes, expected)) {
+                    if (meta->chunks.size() < meta->total_chunks) meta->chunks.resize(meta->total_chunks);
+                    if (meta->chunk_hashes.size() < meta->total_chunks) meta->chunk_hashes.resize(meta->total_chunks);
+                    meta->chunks[ref.chunk_index] = ChunkInfo{ref.chunk_index, static_cast<uint32_t>(bytes.size()), expected};
+                    meta->chunk_hashes[ref.chunk_index] = expected;
+                    catalog_.upsert_metadata(*meta);
+                    catalog_.set_peer_chunk(meta->file_id, ref.chunk_index, local_id_, true);
+                    const ChunkHave have{ref.file_id, ref.chunk_index, {1}};
+                    send_(from, STREAM_FILE_META, CHUNK_HAVE, encode(have), 0);
+                    return;
+                }
+                std::error_code ec;
+                std::filesystem::remove(existing_path, ec);
+                catalog_.set_peer_chunk(meta->file_id, ref.chunk_index, local_id_, false);
+            }
+            const bool already_fetching = std::any_of(downloads_.begin(), downloads_.end(), [&](const Download& d) {
+                return d.active && d.replication && d.file_id == ref.file_id && d.peer == from && d.in_flight.count(ref.chunk_index);
+            });
+            if (already_fetching) return;
             Download d; d.file_id = ref.file_id; d.stream = next_stream_++; d.peer = from;
             auto peers = activePeers(); auto source = std::find_if(peers.begin(), peers.end(), [&](const chat::PeerView& p){return p.endpoint == from;});
             d.peer_id = source == peers.end() ? 0 : source->peer_id;
@@ -203,8 +283,25 @@ void FileModule::onPacket(const PeerIdentity& from, const Packet& packet) {
     if (type == CHUNK_NAK) {
         ChunkNak nak; if (!decode(packet.payload, nak)) return;
         std::set<uint32_t> affected;
-        for (auto& d : downloads_) if (d.peer == from && d.stream == packet.header.stream_id) {affected.insert(d.file_id);cancelSource(d, from, "peer rejected chunk");}
-        for(uint32_t id:affected) scheduleAll(id);
+        const uint16_t peer_id = [&] {
+            const auto peers = activePeers();
+            const auto it = std::find_if(peers.begin(), peers.end(), [&](const chat::PeerView& p) { return p.endpoint == from; });
+            return it == peers.end() ? uint16_t{0} : it->peer_id;
+        }();
+        FileMetadata* meta = findMeta(nak.file_id);
+        if (meta && peer_id != 0 && nak.chunk_index < meta->total_chunks)
+            catalog_.set_peer_chunk(meta->file_id, nak.chunk_index, peer_id, false);
+        for (auto& d : downloads_) if (d.peer == from && d.stream == packet.header.stream_id && d.active) {
+            affected.insert(d.file_id);
+            if (cancel_) cancel_(from, d.stream);
+            d.in_flight.clear();
+            d.stream = next_stream_++;
+            if (next_stream_ < STREAM_FILE_BASE) next_stream_ = STREAM_FILE_BASE;
+            d.last_progress = std::chrono::steady_clock::now();
+            ++failovers_;
+            if (print_) print_("file transfer failover: peer rejected chunk " + std::to_string(nak.chunk_index));
+        }
+        for(uint32_t id:affected) { scheduleAll(id); tick(); }
         return;
     }
     if (type != CHUNK_DATA || packet.payload.size() < 45) return;
@@ -316,6 +413,7 @@ void FileModule::cancelSource(Download& d, const PeerIdentity& peer, const std::
     d.active = false;
     d.in_flight.clear();
     if (cancel_) cancel_(peer, d.stream);
+    if (d.peer_id != 0) catalog_.on_peer_disconnected(d.peer_id);
     ++failovers_;
     if (print_) print_("file transfer failover: " + reason);
 }
@@ -326,7 +424,11 @@ void FileModule::onPeerGone(uint16_t peer_id) {
         if (d.peer_id == peer_id) { affected.insert(d.file_id); cancelSource(d, d.peer, "peer left"); }
     }
     catalog_.on_peer_disconnected(peer_id);
+    for (auto it = placement_pending_.begin(); it != placement_pending_.end();) {
+        if (std::get<2>(*it) == peer_id) it = placement_pending_.erase(it); else ++it;
+    }
     for(uint32_t id:affected) scheduleAll(id);
+    tick();
 }
 void FileModule::onPeerJoined(const PeerIdentity& peer) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -338,6 +440,10 @@ void FileModule::onPeerReset(const PeerIdentity& peer) {
     std::set<uint32_t> affected;
     for (auto& d:downloads_) if(d.peer==peer) {affected.insert(d.file_id);cancelSource(d, peer, "peer restarted");}
     for(uint32_t id:affected) scheduleAll(id);
+    const auto peers = activePeers();
+    const auto reset = std::find_if(peers.begin(), peers.end(), [&](const chat::PeerView& p) { return p.endpoint == peer; });
+    if (reset != peers.end()) catalog_.on_peer_disconnected(reset->peer_id);
+    tick();
 }
 void FileModule::onEngineError(const PeerIdentity& peer, uint16_t stream, ErrorCode code) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -345,6 +451,15 @@ void FileModule::onEngineError(const PeerIdentity& peer, uint16_t stream, ErrorC
     std::set<uint32_t> affected;
     for (auto& d:downloads_) if(d.peer==peer && d.stream==stream) {affected.insert(d.file_id);cancelSource(d, peer, "reliable stream failed");}
     for(uint32_t id:affected) scheduleAll(id);
+    const auto peers = activePeers();
+    const auto failed = std::find_if(peers.begin(), peers.end(), [&](const chat::PeerView& p) { return p.endpoint == peer; });
+    if (failed != peers.end()) {
+        catalog_.on_peer_disconnected(failed->peer_id);
+        for (auto it = placement_pending_.begin(); it != placement_pending_.end();) {
+            if (std::get<2>(*it) == failed->peer_id) it = placement_pending_.erase(it); else ++it;
+        }
+    }
+    tick();
 }
 void FileModule::tick() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -370,15 +485,13 @@ void FileModule::tick() {
                 if(peer==peers.end()) continue;
                 const auto pending=std::make_tuple(compactId(meta.file_id),i,t.peer_id);
                 if(!placement_pending_.insert(pending).second) continue;
-                send_(peer->endpoint,STREAM_FILE_META,CHUNK_STORE,encode(ChunkRef{compactId(meta.file_id),i}),0);
-                ++live_targets;
+                const SendResult result = send_(peer->endpoint, STREAM_FILE_META, CHUNK_STORE,
+                                                encode(ChunkRef{compactId(meta.file_id), i}), 0);
+                if (result != SendResult::OK) placement_pending_.erase(pending);
             }
-            // Once two remote replicas are live, avoid retaining every chunk at the origin.
-            size_t remote_holders=0; for(uint16_t h:holders) if(h!=local_id_) ++remote_holders;
-            if(peers.size()>=2 && remote_holders>=2 && holders.count(local_id_)) {
-                std::error_code ec; std::filesystem::remove(chunkPath(meta.file_id,i),ec);
-                catalog_.remove_local_chunk(meta.file_id,i);
-            }
+            // Keep local source/download chunks as a recovery cache. The two
+            // canonical HRW targets are still populated above; retaining a cache
+            // here prevents a later membership update from stranding a chunk.
         }
     }
 }

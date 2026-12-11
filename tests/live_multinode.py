@@ -74,6 +74,7 @@ def main():
     blob = bytes((i * 37 + 19) & 255 for i in range(2 * 1024 * 1024 + 123))
     source.write_bytes(blob)
     nodes = []
+    peer_ids = []
     base = 9001
     try:
         nodes.append(Node(base))
@@ -82,6 +83,12 @@ def main():
             nodes.append(Node(base + index, f"127.0.0.1:{base}"))
             time.sleep(1.2)
         time.sleep(2.0)
+
+        for node in nodes:
+            match = re.search(r"P2P node starting peer=(\d+)", "\n".join(node.snapshot()))
+            require(match is not None, "could not identify a node's storage directory")
+            peer_ids.append(match.group(1))
+            shutil.rmtree(ROOT / f".p2p_chunks_{match.group(1)}", ignore_errors=True)
 
         for node in nodes:
             node.send("/peers")
@@ -120,6 +127,37 @@ def main():
             require(node.wait_for(file_id, 10), "manifest/availability did not reach all peers")
         print(f"[PASS] /share announced {file_id} to all peers")
 
+        full_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            replicated = True
+            for index in range(33):
+                copies = sum((ROOT / f".p2p_chunks_{peer}" / f"{full_hash}_chunk_{index}.bin").is_file()
+                             for peer in peer_ids)
+                if copies < 2:
+                    replicated = False
+                    break
+            if replicated:
+                break
+            time.sleep(0.25)
+        require(replicated, "some chunks did not reach R >= 2 replicas")
+        print("[PASS] all 33 chunks are stored on at least two distinct nodes")
+
+        # Restart Node 4 with an empty chunk directory so this exercises a real
+        # network download instead of reassembling a fully replicated local copy.
+        nodes[3].stop()
+        shutil.rmtree(ROOT / f".p2p_chunks_{peer_ids[3]}", ignore_errors=True)
+        nodes[3] = Node(base + 3, f"127.0.0.1:{base}")
+        require(nodes[3].wait_for("P2P node starting peer=", 10), "fresh download node did not start")
+        fresh_id = re.search(r"P2P node starting peer=(\d+)", "\n".join(nodes[3].snapshot()))
+        require(fresh_id is not None, "could not identify fresh download node")
+        peer_ids[3] = fresh_id.group(1)
+        manifest_deadline = time.monotonic() + 10
+        while time.monotonic() < manifest_deadline and not any(file_id in line for line in nodes[3].snapshot()):
+            nodes[3].send("/files")
+            time.sleep(0.1)
+        require(any(file_id in line for line in nodes[3].snapshot()), "fresh download node did not receive the manifest")
+
         nodes[3].send(f"/download {file_id} {downloaded}")
         require(nodes[3].wait_for("download started", 10), "download did not start")
         time.sleep(0.25)
@@ -127,11 +165,21 @@ def main():
         nodes[1].proc.wait(timeout=3)
         require(nodes[3].wait_for("download complete", 45), "download did not recover after source SIGKILL")
         require(downloaded.exists(), "download output missing")
-        expected = hashlib.sha256(source.read_bytes()).hexdigest()
+        expected = full_hash
         actual = hashlib.sha256(downloaded.read_bytes()).hexdigest()
         require(actual == expected, "downloaded SHA-256 differs")
         print("[PASS] source SIGKILL failover completed and SHA-256 matched")
         print(f"source_sha256={expected}")
+        surviving_ids = [peer for i, peer in enumerate(peer_ids) if i != 1]
+        heal_deadline = time.monotonic() + 15
+        while time.monotonic() < heal_deadline:
+            healed = all(sum((ROOT / f".p2p_chunks_{peer}" / f"{full_hash}_chunk_{index}.bin").is_file()
+                             for peer in surviving_ids) >= 2 for index in range(33))
+            if healed:
+                break
+            time.sleep(0.25)
+        require(healed, "replica count did not recover to R >= 2 after source loss")
+        print("[PASS] surviving nodes restored R >= 2 for all 33 chunks")
         print("--- node logs (verification lines) ---")
         for index, node in enumerate(nodes):
             for line in node.snapshot():
@@ -147,6 +195,8 @@ def main():
         for node in nodes:
             node.stop()
         shutil.rmtree(LIVE, ignore_errors=True)
+        for peer in peer_ids:
+            shutil.rmtree(ROOT / f".p2p_chunks_{peer}", ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,16 @@ int main() {
     auto metas=catalog.get_all_files(); assert(metas.size()==1);
     const auto& meta=metas.front();
     assert(meta.chunk_size==65536 && meta.total_chunks==32 && meta.chunk_hashes.size()==32);
-    size_t stores=0; uint32_t id=(uint32_t(meta.file_id[0])<<24)|(uint32_t(meta.file_id[1])<<16)|(uint32_t(meta.file_id[2])<<8)|meta.file_id[3];
+    uint32_t id=(uint32_t(meta.file_id[0])<<24)|(uint32_t(meta.file_id[1])<<16)|(uint32_t(meta.file_id[2])<<8)|meta.file_id[3];
+    std::vector<PeerCandidate> placement{{1,"",0},{2,"",0},{3,"",0},{4,"",0}};
+    const auto targets_a=ReplicaPlacer::select_targets("same-file",7,1,placement,2);
+    const auto targets_b=ReplicaPlacer::select_targets("same-file",7,4,placement,2);
+    assert(targets_a.size()==2 && targets_b.size()==2);
+    assert(targets_a[0].peer_id==targets_b[0].peer_id && targets_a[1].peer_id==targets_b[1].peer_id);
+    ChunkHave withdraw{id,7,{0}}, decoded_withdraw{};
+    assert(decode(encode(withdraw),decoded_withdraw));
+    assert(decoded_withdraw.file_id==id && decoded_withdraw.first_chunk==7 && !decoded_withdraw.get(0));
+    size_t stores=0;
     for(const auto& frame:sent) if(frame.type==CHUNK_STORE && frame.stream==STREAM_FILE_META) ++stores;
     assert(stores>=meta.total_chunks);
 
@@ -38,7 +47,7 @@ int main() {
     size_t data_frames=0; uint32_t expected_offset=0; bool saw_fin=false;
     for(const auto& frame:sent) if(frame.type==CHUNK_DATA) {
         ++data_frames; assert(frame.stream==STREAM_FILE_BASE);
-        assert(frame.payload.size()<=44+950);
+        assert(frame.payload.size()<=44+948);
         const uint32_t offset=(uint32_t(frame.payload[8])<<24)|(uint32_t(frame.payload[9])<<16)|(uint32_t(frame.payload[10])<<8)|frame.payload[11];
         assert(offset==expected_offset); expected_offset+=static_cast<uint32_t>(frame.payload.size()-44);
         assert(HEADER_SIZE+frame.payload.size()+AUTH_TAG_SIZE<=1024);

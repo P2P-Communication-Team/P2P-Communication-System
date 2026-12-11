@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
             engine.handleTimeouts(); chat.tick(); files.tick();
         }
     });
-    std::cout<<"P2P node starting peer="<<self<<" port="<<port<<"\n";
+    std::cout<<"P2P node starting peer="<<self<<" port="<<port<<std::endl;
     membership.start(bootstrap_ip,bootstrap_port);
     console.run();
     running.store(false); membership.stop(); if(network.joinable()) network.join();
