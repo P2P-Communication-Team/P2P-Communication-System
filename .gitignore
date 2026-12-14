@@ -7,6 +7,7 @@ venv/
 
 # C / C++
 *.o
+*.so
 *.out
 *.exe
 build/
@@ -19,3 +20,6 @@ build/
 results/*.bin
 results/*.tmp
 peer_data/
+node_data/
+.p2p_chunks_*/
+downloaded_*

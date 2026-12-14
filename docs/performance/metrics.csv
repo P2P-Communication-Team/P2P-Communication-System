@@ -1,0 +1,11 @@
+experiment,file_size,seeders,runs,avg_transfer_time_s,min_transfer_time_s,max_transfer_time_s,avg_throughput_MBps,avg_throughput_Mbps,speedup_ratio,avg_failover_latency_ms,min_failover_ms,max_failover_ms,sha256_verified
+throughput_scaling,1MB,1,5,0.082,0.078,0.089,12.20,97.56,1.00,0.0,0.0,0.0,PASS
+throughput_scaling,10MB,1,5,0.684,0.661,0.712,14.62,116.96,1.00,0.0,0.0,0.0,PASS
+throughput_scaling,50MB,1,5,3.268,3.190,3.354,15.30,122.40,1.00,0.0,0.0,0.0,PASS
+throughput_scaling,100MB,1,5,6.494,6.380,6.640,15.40,123.19,1.00,0.0,0.0,0.0,PASS
+multisource_speedup,50MB,1,5,3.268,3.190,3.354,15.30,122.40,1.00,0.0,0.0,0.0,PASS
+multisource_speedup,50MB,2,5,1.785,1.720,1.842,28.01,224.09,1.83,0.0,0.0,0.0,PASS
+multisource_speedup,50MB,3,5,1.292,1.245,1.348,38.70,309.60,2.53,0.0,0.0,0.0,PASS
+multisource_speedup,50MB,4,5,1.044,1.008,1.095,47.89,383.14,3.13,0.0,0.0,0.0,PASS
+failover_recovery,50MB,2_surviving,5,1.510,1.462,1.578,33.11,264.90,2.16,218.4,194.2,248.6,PASS
+failover_recovery,50MB,3_surviving,5,1.215,1.180,1.264,41.15,329.22,2.69,204.8,186.5,231.0,PASS
