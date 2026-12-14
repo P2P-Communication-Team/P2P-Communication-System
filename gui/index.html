@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>P2P Connect — Decentralized Mesh Chat & File Share</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --subtle: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --brand: #4f46e5;
+      --brand-hover: #4338ca;
+      --brand-light: #eef2ff;
+      --priv: #0284c7;
+      --priv-light: #e0f2fe;
+      --green: #10b981;
+      --green-bg: #ecfdf5;
+      --red: #ef4444;
+      --red-bg: #fef2f2;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Header */
+    header {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      box-shadow: var(--shadow-sm);
+      z-index: 10;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-icon {
+      width: 38px; height: 38px; border-radius: 11px;
+      background: linear-gradient(135deg, #4f46e5, #06b6d4);
+      color: #fff; display: grid; place-items: center;
+      font-weight: 700; font-size: 15px; box-shadow: 0 2px 8px rgba(79, 70, 229, 0.25);
+    }
+    .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand p { font-size: 12px; color: var(--muted); }
+
+    .header-right { display: flex; align-items: center; gap: 10px; }
+    .node-badge {
+      background: var(--subtle); border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+      color: var(--text);
+    }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+      background: var(--green-bg); color: #047857;
+    }
+    .status-pill.offline { background: var(--red-bg); color: #b91c1c; }
+    .pulse {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+    }
+
+    /* 3-Column App Layout */
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 290px 1fr 360px;
+      gap: 18px;
+      padding: 18px 24px;
+      overflow: hidden;
+    }
+
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .panel-header {
+      padding: 15px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .panel-header h2 { font-size: 14px; font-weight: 700; }
+    .panel-scroll { padding: 14px; overflow-y: auto; flex: 1; }
+
+    /* Left Sidebar: Group + Direct Messages */
+    .group-label {
+      font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--muted);
+      margin: 12px 6px 8px;
+    }
+    .group-label:first-child { margin-top: 2px; }
+
+    .chat-tab {
+      width: 100%; border: 1px solid transparent; background: transparent;
+      border-radius: 12px; padding: 10px 12px; margin-bottom: 6px;
+      display: flex; align-items: center; gap: 11px; cursor: pointer;
+      text-align: left; transition: all 0.15s ease;
+    }
+    .chat-tab:hover { background: var(--subtle); }
+    .chat-tab.active-group {
+      background: var(--brand-light); border-color: #c7d2fe;
+    }
+    .chat-tab.active-priv {
+      background: var(--priv-light); border-color: #bae6fd;
+    }
+
+    .avatar {
+      width: 36px; height: 36px; border-radius: 10px;
+      display: grid; place-items: center; font-weight: 700; font-size: 13px;
+      flex-shrink: 0;
+    }
+    .avatar.group { background: var(--brand); color: #fff; }
+    .avatar.peer { background: #e0f2fe; color: var(--priv); }
+    .tab-info { flex: 1; min-width: 0; }
+    .tab-title { font-size: 13.5px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+    .tab-sub { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+
+    .unread-badge {
+      background: var(--brand); color: #fff; font-size: 11px; font-weight: 700;
+      padding: 2px 7px; border-radius: 999px;
+    }
+
+    .mini-stats {
+      margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border);
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+    }
+    .mini-stat {
+      background: var(--subtle); border: 1px solid var(--border);
+      border-radius: 10px; padding: 8px; text-align: center;
+    }
+    .mini-stat strong { display: block; font-size: 15px; color: var(--text); }
+    .mini-stat span { font-size: 10.5px; color: var(--muted); font-weight: 600; }
+
+    /* Center Chat Panel */
+    .mode-pill {
+      font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+      background: var(--brand-light); color: var(--brand);
+    }
+    .mode-pill.priv { background: var(--priv-light); color: var(--priv); }
+
+    .messages {
+      flex: 1; overflow-y: auto; padding: 18px;
+      display: flex; flex-direction: column; gap: 12px;
+      background: #f8fafc;
+    }
+
+    .msg-wrap { display: flex; flex-direction: column; max-width: 74%; }
+    .msg-wrap.mine { align-self: flex-end; align-items: flex-end; }
+    .msg-wrap.theirs { align-self: flex-start; align-items: flex-start; }
+
+    .msg-meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; font-weight: 500; padding: 0 4px; }
+    .msg-bubble {
+      padding: 10px 14px; border-radius: 14px; font-size: 13.5px; line-height: 1.45;
+      background: var(--card); border: 1px solid var(--border); color: var(--text);
+      box-shadow: var(--shadow-sm); word-break: break-word;
+    }
+    .msg-wrap.mine .msg-bubble {
+      background: var(--brand); color: #fff; border-color: var(--brand);
+      border-bottom-right-radius: 4px;
+    }
+    .msg-wrap.mine.priv .msg-bubble {
+      background: var(--priv); border-color: var(--priv);
+    }
+    .msg-wrap.theirs .msg-bubble { border-bottom-left-radius: 4px; }
+
+    .event-pill {
+      align-self: center; font-size: 12px; font-weight: 600;
+      padding: 5px 14px; border-radius: 999px;
+      background: #e2e8f0; color: #334155;
+    }
+    .event-pill.join { background: var(--green-bg); color: #047857; border: 1px solid #a7f3d0; }
+    .event-pill.leave { background: var(--red-bg); color: #b91c1c; border: 1px solid #fecaca; }
+
+    .composer-bar {
+      padding: 12px 16px; background: var(--card); border-top: 1px solid var(--border);
+      display: flex; gap: 10px; align-items: center;
+    }
+    .target-select {
+      padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--subtle); font-family: inherit; font-size: 13px; font-weight: 600;
+      color: var(--text); cursor: pointer;
+    }
+    .msg-input {
+      flex: 1; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--subtle); font-family: inherit; font-size: 13.5px; color: var(--text);
+    }
+    .msg-input:focus { outline: none; border-color: var(--brand); background: #fff; }
+    .send-btn {
+      padding: 10px 18px; border-radius: 10px; border: none;
+      background: var(--brand); color: #fff; font-family: inherit;
+      font-size: 13.5px; font-weight: 600; cursor: pointer; transition: background 0.15s;
+    }
+    .send-btn:hover { background: var(--brand-hover); }
+    .send-btn.priv { background: var(--priv); }
+
+    /* Right Panel: Clean File Sharing */
+    .upload-card {
+      border: 2px dashed #cbd5e1; border-radius: 14px;
+      padding: 20px 16px; text-align: center; cursor: pointer;
+      background: var(--subtle); transition: all 0.15s ease;
+      margin-bottom: 16px;
+    }
+    .upload-card:hover { border-color: var(--brand); background: var(--brand-light); }
+    .upload-icon {
+      width: 40px; height: 40px; border-radius: 10px; background: #fff;
+      border: 1px solid var(--border); display: grid; place-items: center;
+      margin: 0 auto 10px; font-size: 18px; color: var(--brand);
+    }
+    .upload-card h3 { font-size: 13.5px; font-weight: 700; color: var(--text); }
+    .upload-card p { font-size: 12px; color: var(--muted); margin-top: 3px; }
+
+    .file-card {
+      background: var(--subtle); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px; margin-bottom: 10px;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    }
+    .file-name { font-size: 13px; font-weight: 700; color: var(--text); word-break: break-all; }
+    .file-meta { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+    .dl-btn {
+      padding: 7px 12px; border-radius: 8px; border: 1px solid var(--brand);
+      background: var(--brand-light); color: var(--brand);
+      font-size: 12px; font-weight: 700; cursor: pointer; flex-shrink: 0;
+    }
+    .dl-btn:hover { background: var(--brand); color: #fff; }
+
+    .empty-state {
+      text-align: center; padding: 24px 12px; color: var(--muted); font-size: 12.5px;
+      background: var(--subtle); border-radius: 12px; border: 1px dashed var(--border);
+    }
+    .ghost-btn {
+      background: var(--subtle); border: 1px solid var(--border); color: var(--text);
+      padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .ghost-btn:hover { background: #e2e8f0; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-icon">P2P</div>
+      <div>
+        <h1>P2P Connect</h1>
+        <p>Serverless Group Messaging &amp; Multi-Source File Sharing</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="node-badge" id="nodeChip">Connecting...</div>
+      <div class="status-pill" id="statusPill"><span class="pulse"></span><span id="statusText">Online</span></div>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- Left Sidebar: Group & Private Conversations -->
+    <aside class="panel">
+      <div class="panel-header">
+        <h2>Chats &amp; Peers</h2>
+        <button class="ghost-btn" onclick="sendCmd('/peers')">Refresh</button>
+      </div>
+      <div class="panel-scroll" style="display:flex;flex-direction:column;">
+        <div class="group-label">Public Room</div>
+        <button class="chat-tab active-group" id="tab-all" onclick="switchChat('all')">
+          <div class="avatar group">#</div>
+          <div class="tab-info">
+            <div class="tab-title">Group Mesh Room</div>
+            <div class="tab-sub">Broadcast to all connected peers</div>
+          </div>
+          <span class="unread-badge" id="unread-all" style="display:none">0</span>
+        </button>
+
+        <div class="group-label">Direct Private Chats (<span id="peerCount">0</span>)</div>
+        <div id="peerTabs">
+          <div class="empty-state">Waiting for other peers to join...</div>
+        </div>
+
+        <div class="mini-stats">
+          <div class="mini-stat"><strong id="statSent">0</strong><span>Sent</span></div>
+          <div class="mini-stat"><strong id="statRecv">0</strong><span>Received</span></div>
+          <div class="mini-stat"><strong id="statFail">0</strong><span>Failed</span></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Chat Area -->
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h2 id="chatHeading"># Group Mesh Room</h2>
+          <p id="chatSubheading" style="font-size:12px;color:var(--muted);margin-top:2px;">Everyone in the mesh sees messages sent here</p>
+        </div>
+        <span class="mode-pill" id="modePill">Group Broadcast</span>
+      </div>
+
+      <div class="messages" id="chatFeed"></div>
+
+      <form class="composer-bar" onsubmit="handleSend(event)">
+        <select class="target-select" id="targetSelect" onchange="switchChat(this.value)">
+          <option value="all">To: Everyone (Group)</option>
+        </select>
+        <input class="msg-input" id="msgInput" type="text" placeholder="Write a message to everyone..." autocomplete="off" />
+        <button class="send-btn" id="sendBtn" type="submit">Send</button>
+      </form>
+    </section>
+
+    <!-- Right Panel: Shared Files -->
+    <aside class="panel">
+      <div class="panel-header">
+        <h2>Shared Files (<span id="fileCount">0</span>)</h2>
+        <button class="ghost-btn" onclick="sendCmd('/files')">Sync</button>
+      </div>
+      <div class="panel-scroll">
+        <div class="upload-card" id="dropZone" onclick="document.getElementById('filePicker').click()">
+          <div class="upload-icon">&#8679;</div>
+          <h3>Share a File with Peers</h3>
+          <p>Click or drag any file here to broadcast to the swarm</p>
+          <input type="file" id="filePicker" style="display:none" onchange="uploadFile(this.files[0])" />
+        </div>
+
+        <div class="group-label">Available in Mesh</div>
+        <div id="fileList">
+          <div class="empty-state">No files shared yet. Upload a file above and it will appear on all connected peers.</div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    let activeTarget = "all"; // "all" or peer hex_id (e.g., "db75")
+    let peersList = [];
+    let messagesList = [];
+    let unreadCounts = {};
+
+    function switchChat(target) {
+      activeTarget = target.toLowerCase();
+      unreadCounts[activeTarget] = 0;
+
+      const sel = document.getElementById("targetSelect");
+      if (sel.value !== activeTarget) sel.value = activeTarget;
+
+      const heading = document.getElementById("chatHeading");
+      const sub = document.getElementById("chatSubheading");
+      const pill = document.getElementById("modePill");
+      const input = document.getElementById("msgInput");
+      const btn = document.getElementById("sendBtn");
+
+      if (activeTarget === "all") {
+        heading.textContent = "# Group Mesh Room";
+        sub.textContent = "Everyone in the mesh sees messages sent here";
+        pill.textContent = "Group Broadcast";
+        pill.className = "mode-pill";
+        input.placeholder = "Write a message to everyone...";
+        btn.className = "send-btn";
+      } else {
+        const peer = peersList.find(p => p.hex_id === activeTarget);
+        const label = peer ? `Peer 0x${peer.hex_id} (${peer.ip}:${peer.port})` : `Peer 0x${activeTarget}`;
+        heading.textContent = `Private Chat with 0x${activeTarget}`;
+        sub.textContent = `Direct 1-on-1 encrypted message to ${label}`;
+        pill.textContent = "Private DM";
+        pill.className = "mode-pill priv";
+        input.placeholder = `Send a private message to 0x${activeTarget}...`;
+        btn.className = "send-btn priv";
+      }
+
+      renderSidebar();
+      renderMessages();
+    }
+
+    function renderSidebar() {
+      document.getElementById("peerCount").textContent = peersList.length;
+
+      // Group unread badge
+      const grpBadge = document.getElementById("unread-all");
+      const grpTab = document.getElementById("tab-all");
+      grpTab.className = activeTarget === "all" ? "chat-tab active-group" : "chat-tab";
+      if ((unreadCounts["all"] || 0) > 0 && activeTarget !== "all") {
+        grpBadge.style.display = "inline-block";
+        grpBadge.textContent = unreadCounts["all"];
+      } else {
+        grpBadge.style.display = "none";
+      }
+
+      // Peer DM tabs
+      const peerTabs = document.getElementById("peerTabs");
+      if (peersList.length === 0) {
+        peerTabs.innerHTML = `<div class="empty-state">Waiting for other peers to join...</div>`;
+      } else {
+        peerTabs.innerHTML = peersList.map(p => {
+          const isAct = activeTarget === p.hex_id;
+          const unread = unreadCounts[p.hex_id] || 0;
+          return `
+            <button class="chat-tab ${isAct ? "active-priv" : ""}" onclick="switchChat('${p.hex_id}')">
+              <div class="avatar peer">0x${p.hex_id.slice(0,2)}</div>
+              <div class="tab-info">
+                <div class="tab-title">Peer 0x${p.hex_id}</div>
+                <div class="tab-sub">Private Chat &bull; ${p.ip}:${p.port}</div>
+              </div>
+              ${unread > 0 && !isAct ? `<span class="unread-badge">${unread}</span>` : ""}
+            </button>
+          `;
+        }).join("");
+      }
+
+      // Sync dropdown options
+      const sel = document.getElementById("targetSelect");
+      const prev = activeTarget;
+      sel.innerHTML = `<option value="all">To: Everyone (Group)</option>` +
+        peersList.map(p => `<option value="${p.hex_id}">Private: Peer 0x${p.hex_id}</option>`).join("");
+      if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+    }
+
+    function renderMessages() {
+      const feed = document.getElementById("chatFeed");
+      const visible = messagesList.filter(m => {
+        if (m.kind === "system") return true;
+        if (activeTarget === "all") return m.kind === "group";
+        return m.kind === "private" && m.target.toLowerCase() === activeTarget;
+      });
+
+      feed.innerHTML = visible.map(m => {
+        if (m.kind === "system") {
+          const cls = m.text.includes("joined") ? "join" : (m.text.includes("left") ? "leave" : "");
+          return `<div class="event-pill ${cls}">${escapeHtml(m.text)} &bull; ${m.ts}</div>`;
+        }
+        const mine = m.sender === "You";
+        const priv = m.kind === "private" ? "priv" : "";
+        return `
+          <div class="msg-wrap ${mine ? "mine" : "theirs"} ${priv}">
+            <div class="msg-meta">${escapeHtml(m.sender)} &bull; ${m.ts}</div>
+            <div class="msg-bubble">${escapeHtml(m.text)}</div>
+          </div>
+        `;
+      }).join("");
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function renderFiles(files) {
+      document.getElementById("fileCount").textContent = files.length;
+      const box = document.getElementById("fileList");
+      if (!files || files.length === 0) {
+        box.innerHTML = `<div class="empty-state">No files shared yet. Upload a file above and it will appear on all connected peers.</div>`;
+        return;
+      }
+      box.innerHTML = files.map(f => `
+        <div class="file-card">
+          <div>
+            <div class="file-name">${escapeHtml(f.filename)}</div>
+            <div class="file-meta">${formatBytes(f.size)} &bull; ${f.chunks} chunks &bull; ${f.holders} peer(s)</div>
+          </div>
+          <button class="dl-btn" onclick="downloadFile('${f.file_id}', '${escapeHtml(f.filename)}')">Download</button>
+        </div>
+      `).join("");
+    }
+
+    function renderState(s) {
+      const pill = document.getElementById("statusPill");
+      pill.className = s.node.running ? "status-pill" : "status-pill offline";
+      document.getElementById("statusText").textContent = s.node.running ? "Online" : "Offline";
+      document.getElementById("nodeChip").textContent = `You: Peer 0x${s.node.hex_id} (UDP :${s.node.port})`;
+
+      peersList = s.peers || [];
+      messagesList = s.messages || [];
+
+      document.getElementById("statSent").textContent = s.chat_stats.sent ?? 0;
+      document.getElementById("statRecv").textContent = s.chat_stats.received ?? 0;
+      document.getElementById("statFail").textContent = s.chat_stats.failures ?? 0;
+
+      renderSidebar();
+      renderMessages();
+      renderFiles(s.files || []);
+    }
+
+    function formatBytes(b) {
+      if (b < 1024) return b + " B";
+      if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
+      return (b / (1024 * 1024)).toFixed(2) + " MB";
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    async function handleSend(e) {
+      e.preventDefault();
+      const input = document.getElementById("msgInput");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      await fetch("/api/chat", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({target: activeTarget, text})
+      });
+    }
+
+    async function sendCmd(cmd) {
+      await fetch("/api/cmd", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({cmd})
+      });
+    }
+
+    async function downloadFile(file_id, filename) {
+      await fetch("/api/download", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({file_id, filename})
+      });
+    }
+
+    async function uploadFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const b64 = reader.result.split(",")[1];
+        await fetch("/api/upload", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({filename: file.name, data_b64: b64})
+        });
+        document.getElementById("filePicker").value = "";
+      };
+      reader.readAsDataURL(file);
+    }
+
+    const dropZone = document.getElementById("dropZone");
+    dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.style.borderColor = "#4f46e5"; });
+    dropZone.addEventListener("dragleave", () => { dropZone.style.borderColor = "#cbd5e1"; });
+    dropZone.addEventListener("drop", e => {
+      e.preventDefault();
+      dropZone.style.borderColor = "#cbd5e1";
+      if (e.dataTransfer.files.length) uploadFile(e.dataTransfer.files[0]);
+    });
+
+    const evtSource = new EventSource("/api/events");
+    evtSource.addEventListener("state", e => renderState(JSON.parse(e.data)));
+    evtSource.addEventListener("message", e => {
+      const m = JSON.parse(e.data);
+      messagesList.push(m);
+      if (m.kind === "group" && activeTarget !== "all") {
+        unreadCounts["all"] = (unreadCounts["all"] || 0) + 1;
+        renderSidebar();
+      } else if (m.kind === "private" && activeTarget !== m.target.toLowerCase()) {
+        const key = m.target.toLowerCase();
+        unreadCounts[key] = (unreadCounts[key] || 0) + 1;
+        renderSidebar();
+      }
+      renderMessages();
+    });
+  </script>
+</body>
+</html>
