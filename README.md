@@ -1,16 +1,15 @@
 # P2P UDP Group Communication & Distributed File Sharing System
-Serverless multi-party peer-to-peer chat and distributed file-sharing application built over UDP with custom reliability, ordered group messaging, and multi-source chunk failover.
 
-## Build and verify
+Serverless multi-party peer-to-peer chat and distributed file-sharing application built strictly over **POSIX BSD UDP sockets (`AF_INET`, `SOCK_DGRAM`)** in C++17.
 
-This project uses C++17, C11, POSIX UDP sockets, and its in-tree SHA-256/HMAC implementation. No OpenSSL or other crypto/network libraries are required.
+## Core Features
+* **Decentralized Mesh:** Peer discovery via LAN multicast (`239.255.42.42:8888`), broadcast, or `--bootstrap <ip:port>` with SWIM-style heartbeat/gossip failure detection (`ALIVE` $\rightarrow$ `SUSPECT` $\rightarrow$ `DEAD`).
+* **Reliable Multiplexed UDP:** Custom 28-byte big-endian framing (`CRC-32`, `1200 B` MTU fragmentation), Selective Repeat with `SACK` bitmasks, RFC 6298 adaptive RTO, and separate logical streams (`StreamID 0` control, `1` chat, `>= 2` file data).
+* **Ordered Group & Private Chat:** Lamport-timestamped total-order group broadcast (`/msg`) and direct peer-to-peer messaging (`/pm`).
+* **Distributed Storage & Multi-Source Failover:** Fixed `64 KB` chunking, `SHA-256` chunk/file integrity, Rendezvous (HRW) placement ($R \ge 2$ replicas, no full copy on a single peer for $N \ge 3$), Rarest-First parallel downloads (`/get`), and automatic self-healing re-replication on node failure.
 
-```sh
-make clean
-make
-make test
-```
+## Quick Start
 
-The node executable is `build/p2p_node`. Start the first node with `./build/p2p_node --port 9000`; join it from another node with `./build/p2p_node --port 9001 --bootstrap 127.0.0.1:9000`. Add `--key 'shared passphrase'` (or set `P2P_CHAT_KEY`) on every node to enable encrypted chat. Set `P2P_FILE_KEY` or use `/filekey <passphrase|off>` to enable encrypted file transfers.
-
-Interactive commands include `/chat`, `/msg`, `/peers`, `/selftest`, `/share`, `/files`, `/download`, `/filekey`, `/filestats`, and `/quit`. Shared files must be at least 2 MiB. Files are split into 64 KiB chunks and transferred as reliable slices.
+### Build
+```bash
+make clean && make
