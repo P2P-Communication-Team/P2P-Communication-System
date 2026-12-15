@@ -127,10 +127,14 @@ std::string FileModule::startDownload(const std::string& args) {
         catalog_.upsert_metadata(*meta);
         FileChunker chunker(meta->chunk_size);
         const std::string target = output.empty() ? meta->filename : output;
-        if (chunker.reassemble_file(*meta, chunk_root_, target)) {
-            if (print_) print_("download complete: " + target);
-            return "download complete: " + target;
+        if (print_) print_("[DOWNLOAD] Assembling " + meta->filename + " (" + std::to_string(meta->total_chunks) + " chunks)");
+        std::string error;
+        if (chunker.reassemble_file(*meta, chunk_root_, target, &error)) {
+            const std::string result = "[DOWNLOAD COMPLETE] Saved " + target + " (" + std::to_string(meta->file_size) + " B, SHA-256 verified)";
+            if (print_) print_(result);
+            return result;
         }
+        if (print_) print_("[DOWNLOAD ERROR] " + error);
         const ChunkHave withdrawal{id, 0, std::vector<uint8_t>((meta->total_chunks + 7) / 8, 0)};
         for (uint32_t i = 0; i < meta->total_chunks; ++i) {
             std::error_code ec;
@@ -362,8 +366,14 @@ void FileModule::onPacket(const PeerIdentity& from, const Packet& packet) {
     }
     if (complete && requested_download && !output_verified) {
         const std::string output = [&] { for (const auto& d:downloads_) if(d.file_id==id && !d.replication && !d.output_path.empty()) return d.output_path; return meta->filename; }();
-        FileChunker chunker(meta->chunk_size); if (chunker.reassemble_file(*meta, chunk_root_, output) && print_) print_("download complete: " + output);
-        else if (print_) print_("whole-file SHA-256 check failed for " + output);
+        if (assembly_attempted_.insert({id, output}).second) {
+            if (print_) print_("[DOWNLOAD] Assembling " + meta->filename + " (" + std::to_string(meta->total_chunks) + " chunks)");
+            FileChunker chunker(meta->chunk_size);
+            std::string error;
+            if (chunker.reassemble_file(*meta, chunk_root_, output, &error)) {
+                if (print_) print_("[DOWNLOAD COMPLETE] Saved " + output + " (" + std::to_string(meta->file_size) + " B, SHA-256 verified)");
+            } else if (print_) print_("[DOWNLOAD ERROR] " + error);
+        }
     }
 }
 

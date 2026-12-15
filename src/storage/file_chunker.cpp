@@ -124,10 +124,16 @@ bool FileChunker::verify_chunk(
 bool FileChunker::reassemble_file(
     const FileMetadata& meta,
     const std::filesystem::path& chunk_store_dir,
-    const std::filesystem::path& output_path
+    const std::filesystem::path& output_path,
+    std::string* error
 ) const {
-    if (meta.total_chunks == 0 || meta.chunk_hashes.size() != meta.total_chunks) {
+    const auto fail = [&](const std::string& message) {
+        if (error) *error = message;
         return false;
+    };
+    if (error) error->clear();
+    if (meta.total_chunks == 0 || meta.chunk_hashes.size() != meta.total_chunks) {
+        return fail("invalid metadata: chunk hash count does not match total chunks");
     }
 
     try {
@@ -136,7 +142,7 @@ bool FileChunker::reassemble_file(
         }
         std::ofstream output(output_path, std::ios::binary | std::ios::trunc);
         if (!output) {
-            return false;
+            return fail("unable to open output file: " + output_path.string());
         }
 
         uint64_t bytes_written = 0;
@@ -146,15 +152,24 @@ bool FileChunker::reassemble_file(
             if (!input) {
                 output.close();
                 std::filesystem::remove(output_path);
-                return false;
+                return fail("missing chunk " + std::to_string(index) + ": " + path.string());
             }
 
             std::vector<uint8_t> chunk((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
             // istreambuf_iterator reads the underlying streambuf directly and does not set eofbit.
-            if (input.bad() || !verify_chunk(chunk, meta.chunk_hashes[index])) {
+            const uint64_t offset = static_cast<uint64_t>(index) * meta.chunk_size;
+            const uint64_t remaining = meta.file_size > offset ? meta.file_size - offset : 0;
+            const size_t expected_size = static_cast<size_t>(std::min<uint64_t>(remaining, meta.chunk_size));
+            if (input.bad() || chunk.size() != expected_size) {
                 output.close();
                 std::filesystem::remove(output_path);
-                return false;
+                return fail("chunk " + std::to_string(index) + " has " + std::to_string(chunk.size()) +
+                            " bytes; expected " + std::to_string(expected_size));
+            }
+            if (!verify_chunk(chunk, meta.chunk_hashes[index])) {
+                output.close();
+                std::filesystem::remove(output_path);
+                return fail("chunk SHA-256 mismatch at index " + std::to_string(index));
             }
             if (!chunk.empty()) {
                 output.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
@@ -162,22 +177,28 @@ bool FileChunker::reassemble_file(
             if (!output) {
                 output.close();
                 std::filesystem::remove(output_path);
-                return false;
+                return fail("write failed for output file: " + output_path.string());
             }
             bytes_written += chunk.size();
         }
 
         output.close();
         const auto final_hash = compute_file_sha256(output_path);
-        if (!output || bytes_written != meta.file_size || final_hash != meta.file_id) {
+        if (!output || bytes_written != meta.file_size) {
             std::filesystem::remove(output_path);
-            return false;
+            return fail("assembled byte count mismatch: wrote " + std::to_string(bytes_written) +
+                        ", expected " + std::to_string(meta.file_size));
+        }
+        if (final_hash != meta.file_id) {
+            std::filesystem::remove(output_path);
+            return fail("whole-file SHA-256 mismatch: expected " + hash_to_hex(meta.file_id) +
+                        ", actual " + hash_to_hex(final_hash));
         }
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
         std::error_code ignored;
         std::filesystem::remove(output_path, ignored);
-        return false;
+        return fail(std::string("reassembly failed: ") + e.what());
     }
 }
 

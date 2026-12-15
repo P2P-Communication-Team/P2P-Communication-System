@@ -84,6 +84,7 @@ private:
     std::unordered_map<uint32_t, storage::FileMetadata> metadata_;
     std::vector<Download> downloads_;
     std::vector<IncomingChunk> incoming_;
+    std::set<std::pair<uint32_t, std::string>> assembly_attempted_;
     uint16_t next_stream_ = STREAM_FILE_BASE;
     uint64_t chunks_sent_ = 0, chunks_received_ = 0, failovers_ = 0, hash_failures_ = 0;
     std::set<std::tuple<uint32_t, uint32_t, uint16_t>> placement_pending_;
