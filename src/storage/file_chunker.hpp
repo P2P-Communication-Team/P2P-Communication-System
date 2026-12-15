@@ -28,7 +28,8 @@ public:
     bool reassemble_file(
         const FileMetadata& meta,
         const std::filesystem::path& chunk_store_dir,
-        const std::filesystem::path& output_path
+        const std::filesystem::path& output_path,
+        std::string* error = nullptr
     ) const;
 
 private:
